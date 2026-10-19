@@ -128,3 +128,141 @@ test('a refresh queued for the previous library does not switch the index back (
   await new Promise(resolve => setTimeout(resolve, 2100));
   assert.equal(index.libraryPath, path.resolve(second));
 });
+
+// A library whose mtime.json and item total the index can read, as Eagle's.
+async function makeEagleLibrary(t, items) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'eaglemv-metadata-refresh-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const library = path.join(root, 'library.library');
+  await fs.mkdir(library);
+  const live = new Map(items.map(item => [item.id, { ...item }]));
+  const calls = { list: 0, ids: [], totals: 0 };
+  const writeStamps = async () => {
+    const stamps = { all: live.size };
+    for (const item of live.values()) if (item.lastModified) stamps[item.id] = item.lastModified;
+    await fs.writeFile(path.join(library, 'mtime.json'), JSON.stringify(stamps));
+  };
+  await writeStamps();
+  const client = {
+    async listAllItems() { calls.list += 1; return [...live.values()].map(item => ({ ...item })); },
+    async fileURLForItem() { return null; },
+    async request(endpoint, { body }) {
+      assert.equal(endpoint, '/api/v2/item/get');
+      if (body.ids) {
+        calls.ids.push(...body.ids);
+        return { data: body.ids.map(id => live.get(id)).filter(item => item && !item.isDeleted).map(item => ({ ...item })) };
+      }
+      calls.totals += 1;
+      return { data: [], total: live.size };
+    }
+  };
+  const index = new MetadataSearchIndex({ directory: path.join(root, 'state'), client, readMetadata: async () => null });
+  const writes = [];
+  const writeSnapshot = index.writeSnapshot.bind(index);
+  index.writeSnapshot = snapshot => { writes.push(snapshot.entries.length); return writeSnapshot(snapshot); };
+  await index.start(library);
+  return { index, library, live, calls, writes, writeStamps, root };
+}
+
+test('an Eagle-side change re-reads only the items whose mtime.json stamp moved', async t => {
+  const items = Array.from({ length: 4 }, (_, i) => ({
+    id: `i${i}`, name: `n${i}`, ext: 'mp4', tags: [], folders: [], modificationTime: 1, lastModified: 100 + i
+  }));
+  const { index, library, live, calls, writes, writeStamps } = await makeEagleLibrary(t, items);
+  assert.equal(calls.list, 1);
+  assert.equal(writes.length, 1, 'the first build is written right away');
+  let readyEvents = 0;
+  index.on('ready', () => { readyEvents += 1; });
+
+  // Nothing changed: no listing, no item reads, no write, no ready event.
+  await index.refresh(library, { recheck: false });
+  assert.equal(calls.list, 1);
+  assert.deepEqual(calls.ids, []);
+  assert.equal(readyEvents, 0);
+
+  // MultiView's own edit: refreshItem already applied it, so the refresh
+  // reads that one item, finds it equal and neither rebuilds nor emits.
+  Object.assign(live.get('i1'), { tags: ['mine'], modificationTime: 2, lastModified: 200 });
+  await index.refreshItem({ ...live.get('i1') }, library);
+  await writeStamps();
+  await index.refresh(library, { recheck: false });
+  assert.deepEqual(calls.ids, ['i1']);
+  assert.equal(calls.list, 1);
+  assert.equal(readyEvents, 0);
+  assert.deepEqual((await index.search('mine')).data.map(item => item.id), ['i1']);
+
+  // An edit made in Eagle: indexed incrementally, windows told once.
+  calls.ids.length = 0;
+  Object.assign(live.get('i2'), { tags: ['eagle-edit'], modificationTime: 3, lastModified: 300 });
+  await writeStamps();
+  await index.refresh(library, { recheck: false });
+  assert.deepEqual(calls.ids, ['i2']);
+  assert.equal(calls.list, 1);
+  assert.equal(readyEvents, 1);
+  assert.deepEqual((await index.search('eagle-edit')).data.map(item => item.id), ['i2']);
+
+  // An added item changes the total: full reconcile.
+  live.set('new', { id: 'new', name: 'fresh', ext: 'mp4', tags: [], folders: [], modificationTime: 4, lastModified: 400 });
+  await writeStamps();
+  await index.refresh(library, { recheck: false });
+  assert.equal(calls.list, 2);
+  assert.deepEqual((await index.search('fresh')).data.map(item => item.id), ['new']);
+
+  // A trashed item is not returned by id: full reconcile drops it from results.
+  Object.assign(live.get('i3'), { isDeleted: true, modificationTime: 5, lastModified: 500 });
+  await writeStamps();
+  await index.refresh(library, { recheck: false });
+  assert.equal(calls.list, 3);
+  assert.equal((await index.search('n3')).total, 0);
+});
+
+test('saves are throttled, flushed at quit and readable as before', async t => {
+  const items = Array.from({ length: 3 }, (_, i) => ({
+    id: `i${i}`, name: `n${i}`, ext: 'mp4', tags: [], folders: [], modificationTime: 1, lastModified: 100
+  }));
+  const { index, library, writes, root } = await makeEagleLibrary(t, items);
+  assert.equal(writes.length, 1);
+  for (let round = 0; round < 5; round += 1) {
+    await index.refreshItem({ ...items[0], tags: [`t${round}`], modificationTime: 10 + round }, library);
+  }
+  assert.ok(index.saveTimer, 'edits wait for one throttled save');
+  await new Promise(resolve => setTimeout(resolve, 700));
+  assert.equal(writes.length, 1, 'no second write inside the interval');
+  // An unchanged item is not a change.
+  const pending = index.changes;
+  await index.refreshItem({ ...items[0], tags: ['t4'], modificationTime: 14 }, library);
+  assert.equal(index.changes, pending);
+
+  assert.equal(index.flushSync(), true, 'quit writes the pending edits');
+  assert.equal(index.saveTimer, null);
+  assert.equal(index.flushSync(), false, 'nothing left after that');
+  const reloaded = new MetadataSearchIndex({ directory: path.join(root, 'state'), client: {}, readMetadata: async () => null });
+  assert.equal(await reloaded.load(library), true);
+  assert.deepEqual((await reloaded.search('t4')).data.map(item => item.id), ['i0']);
+  const entries = JSON.parse(await fs.readFile(reloaded.filePath(), 'utf8')).entries;
+  assert.equal(entries.length, 3);
+});
+
+test('a new position alone is not written, and leaving a library saves its edits first', async t => {
+  const items = Array.from({ length: 3 }, (_, i) => ({
+    id: `i${i}`, name: `n${i}`, ext: 'mp4', tags: [], folders: [], modificationTime: 1
+  }));
+  const { index, library, live, writes, root } = await makeEagleLibrary(t, items);
+  const before = index.changes;
+  // Same items, listed in another order.
+  const reversed = [...live.values()].reverse();
+  live.clear();
+  for (const item of reversed) live.set(item.id, item);
+  await index.start(library);
+  assert.equal(index.changes, before);
+  assert.deepEqual((await index.search('n')).data.map(item => item.id), ['i2', 'i1', 'i0'], 'search order follows the new listing');
+
+  await index.refreshItem({ ...live.get('i0'), tags: ['kept'], modificationTime: 9 }, library);
+  const other = path.join(root, 'other.library');
+  await index.start(other);
+  await index.saveQueue;
+  assert.equal(writes.at(-2), 3, 'the edits of the library being left were written');
+  const reloaded = new MetadataSearchIndex({ directory: path.join(root, 'state'), client: {}, readMetadata: async () => null });
+  assert.equal(await reloaded.load(library), true);
+  assert.deepEqual((await reloaded.search('kept')).data.map(item => item.id), ['i0']);
+});

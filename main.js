@@ -3256,6 +3256,11 @@ if (!gotLock) {
       logFault('update', '无法启动更新安装', error);
     }
     clearTimeout(supplementalHydrationRetry);
+    try {
+      metadataSearchIndex.flushSync();
+    } catch (error) {
+      logFault('metadata', '退出时无法保存搜索索引，下次启动会重新核对', error);
+    }
     readMetadata.close();
     webServer?.stop().catch(() => {});
   });
