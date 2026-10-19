@@ -2414,6 +2414,10 @@ const filterInputBindings = [
   { key: 'commentsText', selector: '#commentsTextFilter', event: 'input' }
 ];
 
+// AngularJS (Eagle's search box) waits out IME compositions except on
+// Android, whose keyboards compose every word until a space.
+const gateFilterComposition = !/android (\d+)/i.test(navigator.userAgent);
+
 function filterBindingValue(query, binding) {
   return binding.part ? query[binding.key]?.[binding.part] ?? null : query[binding.key];
 }
@@ -12095,17 +12099,26 @@ function bindEvents() {
     if (event.target === event.currentTarget) closeFolderDialog();
   });
   for (const binding of filterInputBindings) {
-    $(binding.selector).addEventListener(binding.event, event => {
+    const input = $(binding.selector);
+    let composing = false;
+    const apply = () => {
       const paneId = state.activePaneId;
       const pane = paneById(paneId);
       if (!pane) return;
-      const parsed = binding.parse ? binding.parse(event.target.value) : event.target.value;
+      const parsed = binding.parse ? binding.parse(input.value) : input.value;
       pane.query[binding.key] = binding.part
         ? normalizeQueryRange({ ...pane.query[binding.key], [binding.part]: parsed })
         : parsed;
       renderFilterState();
       schedulePaneFilterRefresh(paneId);
-    });
+    };
+    // Like Eagle's ng-model: half-typed pinyin/kana does not query; the
+    // text counts once the composition ends.
+    if (binding.event === 'input' && gateFilterComposition) {
+      input.addEventListener('compositionstart', () => { composing = true; });
+      input.addEventListener('compositionend', () => { composing = false; apply(); });
+    }
+    input.addEventListener(binding.event, () => { if (!composing) apply(); });
   }
   for (const kind of Object.keys(tagEditors)) bindTagEditor(kind);
   $('#colorFilter').addEventListener('click', event => {
