@@ -59,6 +59,7 @@ contextBridge.exposeInMainWorld('eagleMV', {
   restoreSmartFolder: data => ipcRenderer.invoke('smart-folder:restore', data),
   mutate: mutation => ipcRenderer.invoke('hub:mutate', mutation),
   mutateSet: mutation => ipcRenderer.invoke('hub:mutate-set', mutation),
+  mutateSetBatch: mutation => ipcRenderer.invoke('hub:mutate-set-batch', mutation),
   watchItems: ids => ipcRenderer.invoke('hub:watch-items', ids),
   prepareNewWindow: () => null,
   newWindow: data => ipcRenderer.invoke('window:new', data || null),

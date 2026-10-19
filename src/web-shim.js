@@ -544,6 +544,7 @@
     restoreSmartFolder: data => invoke('smart-folder:restore', [data]),
     mutate: mutation => invoke('hub:mutate', [mutation]),
     mutateSet: mutation => invoke('hub:mutate-set', [mutation]),
+    mutateSetBatch: mutation => invoke('hub:mutate-set-batch', [mutation]),
     watchItems: ids => invoke('hub:watch-items', [ids]),
     currentEagleWindowState: () => invoke('window:eagle-state'),
     prepareNewWindow: () => window.open('about:blank', '_blank'),

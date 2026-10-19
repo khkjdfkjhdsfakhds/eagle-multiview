@@ -2587,6 +2587,7 @@ function setupIPC() {
     mutateTagData(event, libraryPath, () => client.removeTagsFromGroup(groupId, tags), 'tag-group-remove-tags'));
   handleRPC('hub:mutate', (event, mutation) => hub.mutate({ ...mutation, origin: event.sender.id }));
   handleRPC('hub:mutate-set', (event, mutation) => hub.mutateSet({ ...mutation, origin: event.sender.id }));
+  handleRPC('hub:mutate-set-batch', (event, mutation) => hub.mutateSetBatch({ ...mutation, origin: event.sender.id }));
   handleRPC('folder:mutate', (event, mutation) => hub.mutateFolder({ ...mutation, origin: event.sender.id }));
   handleRPC('folder:update-properties', (event, mutation) => hub.updateFolderProperties({ ...mutation, origin: event.sender.id }));
   // The confirmed Eagle tree now owns these sibling lists. Remove older local

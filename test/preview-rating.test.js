@@ -41,7 +41,10 @@ test('operations that leave items on screen keep the selection', () => {
   const keep = renderer.match(/(?:const next = |settleBatchSelection\(pane, selectionBefore, )outcome\.failed\.length\n\s+\? outcome\.failed\n\s+: idsStillSelectable\(pane, ids\)\)?;/g) || [];
   assert.strictEqual(keep.length, 3, '评分、批量加标签与批量改注释/链接各一处');
   const clears = renderer.match(/settleBatchSelection\(pane, selectionBefore, outcome\.failed\)/g) || [];
-  assert.strictEqual(clears.length, 2, '只剩废纸篓与移动两处仍然清空');
+  assert.strictEqual(clears.length, 1, '废纸篓仍然清空');
+  // A move clears too, unless its items already left this pane as it was
+  // sent (hideLeavingItems), which also picked the next item.
+  assert.ok(renderer.includes('settleBatchSelection(pane, selectionBefore, outcome.failed.length || !hiddenHere ? outcome.failed : [...selectionBefore]);'));
 });
 
 test('preview view options: transparent backing and grayscale', () => {

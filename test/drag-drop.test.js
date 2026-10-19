@@ -212,7 +212,7 @@ test('folder drops keep every queued mutation inside the library where the drag 
     const nextPlain = source.indexOf('\nfunction ', start + 10);
     const end = Math.min(...[next, nextPlain].filter(index => index > start));
     const handler = source.slice(start, end);
-    const mutation = handler.indexOf('window.eagleMV.mutateSet');
+    const mutation = handler.indexOf('runSetBatch(');
     assert.ok(handler.includes('libraryPath'), `${functionName} receives a captured library path`);
     assert.ok(handler.includes('libraryPath\n'));
     assert.equal(handler.includes('libraryPath: state.library?.path'), false);
@@ -251,10 +251,15 @@ test('folder drops enforce move semantics from folder view and remove items from
   assert.ok(source.includes('move: Boolean(sourceFolderId && !event.altKey)'));
   assert.ok(source.includes("dropEffect = dropKind === 'internal-items' && sourceFolderId && !event.altKey ? 'move' : 'copy'"));
   assert.ok(source.includes("event.dataTransfer.dropEffect = sourceFolderId && !event.altKey ? 'move' : 'copy'"));
-  assert.ok(source.includes('pane.items = pane.items.filter(item => !movedIds.has(item.id));'));
-  assert.ok(source.includes('movedIds.forEach(id => { pane.itemMap?.delete(id); });'));
-  assert.ok(source.includes('pane.total = Math.max(0, (Number(pane.total) || 0) - movedIds.size);'));
-  assert.ok(source.includes('movedIds.forEach(id => pane.selected.delete(id));'));
+  // The items leave the source view as the batch is sent (Eagle's
+  // classifySelected → hiddenByCurrentFilter); failures come back.
+  assert.ok(source.includes('const hidden = hideLeavingItems(panesLeftByFolderDelta(delta, libraryPath), uniqueIds);'));
+  assert.ok(source.includes('const hidden = hideLeavingItems(panesLeftByFolderDelta(delta, libraryPath), ids);'));
+  assert.ok(source.includes('pane.items = pane.items.filter(item => !leaving.has(item.id));'));
+  assert.ok(source.includes('removed.forEach(({ item }) => pane.itemMap?.delete(item.id));'));
+  assert.ok(source.includes('pane.total = Math.max(0, (Number(pane.total) || 0) - counted.length);'));
+  assert.ok(source.includes('selected.forEach(id => pane.selected.delete(id));'));
+  assert.ok(source.includes('settleHiddenItems(hidden, outcome.failed);'));
 });
 
 test('folder drags advertise copy for Option and move otherwise on every drop target', () => {

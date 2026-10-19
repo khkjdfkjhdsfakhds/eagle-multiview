@@ -4518,6 +4518,13 @@ async function refresh({ reset = true, preserveScroll = true, paneId = state.act
       throw error;
     }
     if (refreshToken !== pane.refreshToken || state.library?.path !== libraryPath || !paneById(paneId)) return;
+    // Items hidden by a batch still in flight stay hidden (hideLeavingItems).
+    const pendingHidden = pendingHiddenFor(paneId, currentView);
+    if (pendingHidden) {
+      const loaded = (page.data || []).length;
+      page.data = (page.data || []).filter(item => !pendingHidden.has(item.id));
+      if (page.total) page.total = Math.max(0, page.total - (loaded - page.data.length));
+    }
     const paneIsActive = state.activePaneId === paneId;
     withActivePane(paneId, () => {
       state.errorMessage = '';
@@ -6055,14 +6062,19 @@ async function mutateSelectionSet(ids, field, delta, message, paneId = state.act
   const libraryPath = state.library?.path;
   let operationToken = beginForegroundOperation(message, { key: `set:${paneId}:${field}` });
   if (!operationToken) return false;
+  const hidden = field === 'folders'
+    ? hideLeavingItems(panesLeftByFolderDelta(delta, libraryPath), ids, { successor: { pane, successor } })
+    : null;
+  const hiddenHere = Boolean(hidden?.entries.some(entry => entry.pane === pane));
   const selectionBefore = new Set(pane.selected);
   setSyncStatus(message);
   try {
-    const outcome = await runItemBatch(ids, id => window.eagleMV.mutateSet({
-      id, field, ...delta, libraryPath
-    }), 'Eagle 批量修改请求超时');
+    const outcome = await runSetBatch(ids, { field, ...delta, libraryPath }, 'Eagle 批量修改请求超时');
+    settleHiddenItems(hidden, outcome.failed);
     if (!outcome.succeeded.length) throw outcome.firstError || new Error('没有素材完成修改');
-    const ownsSelection = settleBatchSelection(pane, selectionBefore, outcome.failed.length || !keepSelection ? outcome.failed : ids);
+    const ownsSelection = settleBatchSelection(pane, selectionBefore, outcome.failed.length
+      ? outcome.failed
+      : hiddenHere ? [...selectionBefore] : keepSelection ? ids : []);
     if (ownsSelection && state.activePaneId === paneId) renderInspector();
     const settledSelection = new Set(pane.selected);
     endForegroundOperation(operationToken);
@@ -6071,7 +6083,7 @@ async function mutateSelectionSet(ids, field, delta, message, paneId = state.act
     const visibleIds = new Set(pane.items.map(item => item.id));
     // Ids past the loaded range stay while the view has more (P6-02).
     const kept = id => visibleIds.has(id) || (pane.hasMore && pane.selected.has(id));
-    if (ownsSelection && keepSelection && !outcome.failed.length
+    if (ownsSelection && keepSelection && !hiddenHere && !outcome.failed.length
       && sameSelection(pane, new Set([...settledSelection].filter(kept)))) {
       pane.selected = new Set(ids.filter(kept));
       if (state.activePaneId === paneId) withActivePane(paneId, () => {
@@ -6087,6 +6099,7 @@ async function mutateSelectionSet(ids, field, delta, message, paneId = state.act
       : done, outcome.failed.length ? 4200 : undo?.duration || 2400, edits.length ? { undo: () => restoreItemEdits(edits, libraryPath) } : {});
     return true;
   } catch (error) {
+    settleHiddenItems(hidden, ids);
     toast(`操作失败：${error.message}`, 4000);
     return false;
   } finally {
@@ -6132,14 +6145,15 @@ async function moveSelectionToFolder(payload) {
   const successor = pane.currentView.kind === 'folder' && pane.currentView.id === sourceFolderId ? selectionSuccessor(pane, ids) : null;
   let operationToken = beginForegroundOperation('正在移动到文件夹…', { key: `move:${paneId}` });
   if (!operationToken) return;
+  const hidden = hideLeavingItems(panesLeftByFolderDelta(delta, libraryPath), ids, { successor: { pane, successor } });
+  const hiddenHere = hidden.entries.some(entry => entry.pane === pane);
   const selectionBefore = new Set(pane.selected);
   setSyncStatus('正在移动到文件夹…');
   try {
-    const outcome = await runItemBatch(ids, id => window.eagleMV.mutateSet({
-      id, field: 'folders', ...delta, autoTags: 'joined', libraryPath
-    }), 'Eagle 移动请求超时');
+    const outcome = await runSetBatch(ids, { field: 'folders', ...delta, autoTags: 'joined', libraryPath }, 'Eagle 移动请求超时');
+    settleHiddenItems(hidden, outcome.failed);
     if (!outcome.succeeded.length) throw outcome.firstError || new Error('没有素材完成移动');
-    const ownsSelection = settleBatchSelection(pane, selectionBefore, outcome.failed);
+    const ownsSelection = settleBatchSelection(pane, selectionBefore, outcome.failed.length || !hiddenHere ? outcome.failed : [...selectionBefore]);
     if (ownsSelection && state.activePaneId === paneId) renderInspector();
     endForegroundOperation(operationToken);
     operationToken = null;
@@ -6153,6 +6167,7 @@ async function moveSelectionToFolder(payload) {
     if (state.library?.path === libraryPath) markFolderUsed(folderId, libraryPath);
     return true;
   } catch (error) {
+    settleHiddenItems(hidden, ids);
     toast(`移动失败：${error.message}`, 4000);
     return false;
   } finally {
@@ -6312,9 +6327,7 @@ async function applyBatchTags() {
   const selectionBefore = new Set(pane.selected);
   setSyncStatus('正在合并标签…');
   try {
-    const outcome = await runItemBatch(ids, id => window.eagleMV.mutateSet({
-      id, field: 'tags', add: tags, libraryPath
-    }), 'Eagle 批量标签请求超时');
+    const outcome = await runSetBatch(ids, { field: 'tags', add: tags, libraryPath }, 'Eagle 批量标签请求超时');
     if (!outcome.succeeded.length) throw outcome.firstError || new Error('没有素材完成标签修改');
     // Adding a tag keeps the selection, the way removing one already does
     // (removeTagFromSelection passes keepSelection) — the items are all
@@ -10492,6 +10505,154 @@ async function runItemBatch(ids, worker, timeoutMessage) {
   return { succeeded, failed, firstError, values };
 }
 
+// A selection's set delta in one call (the main process checks the library
+// once, writes a few items at a time and announces the batch once), with
+// runItemBatch's outcome. The timeout grows with the batch.
+async function runSetBatch(ids, mutation, timeoutMessage) {
+  const uniqueIds = [...new Set((ids || []).filter(Boolean))];
+  const succeeded = [];
+  const failed = [];
+  const values = new Map();
+  let firstError = null;
+  if (!uniqueIds.length) return { succeeded, failed, firstError, values };
+  let results;
+  try {
+    ({ results } = await withTimeout(
+      window.eagleMV.mutateSetBatch({ ...mutation, ids: uniqueIds }),
+      15000 + uniqueIds.length * 100,
+      timeoutMessage
+    ));
+  } catch (error) {
+    return { succeeded, failed: uniqueIds, firstError: error, values };
+  }
+  const byId = new Map((results || []).map(result => [result.id, result]));
+  for (const id of uniqueIds) {
+    const result = byId.get(id);
+    if (result?.ok) {
+      succeeded.push(id);
+      values.set(id, { ok: true, item: result.item, previous: result.previous });
+    } else {
+      failed.push(id);
+      firstError ||= Object.assign(new Error(result?.error?.message || '操作失败'), { code: result?.error?.code || null });
+    }
+  }
+  return { succeeded, failed, firstError, values };
+}
+
+// Items a pane's view hid while their batch is in flight: a refresh
+// meanwhile must not bring them back. "paneId view" -> Map(itemId -> batches).
+const pendingHiddenItems = new Map();
+
+function pendingHiddenFor(paneId, view) {
+  return pendingHiddenItems.get(`${paneId} ${paneViewKey(view)}`) || null;
+}
+
+function notePendingHidden(key, ids, step) {
+  let hidden = pendingHiddenItems.get(key);
+  if (!hidden && step < 0) return;
+  if (!hidden) pendingHiddenItems.set(key, hidden = new Map());
+  for (const id of ids) {
+    const count = (hidden.get(id) || 0) + step;
+    if (count > 0) hidden.set(id, count);
+    else hidden.delete(id);
+  }
+  if (!hidden.size) pendingHiddenItems.delete(key);
+}
+
+// The panes a folders delta takes the items out of: a folder view whose every
+// folder the items leave (and none they join), or 未分类 when they join one.
+function panesLeftByFolderDelta(delta, libraryPath) {
+  if (state.library?.path !== libraryPath) return [];
+  const add = delta?.add || [];
+  const remove = delta?.remove || [];
+  return state.panes.filter(pane => {
+    if (pane.currentView.kind === 'unfiled') return add.length > 0;
+    if (pane.currentView.kind !== 'folder' || !remove.length) return false;
+    const scope = paneFolderScope(pane);
+    return scope.length > 0 && scope.every(id => remove.includes(id)) && !scope.some(id => add.includes(id));
+  });
+}
+
+function paneViewKey(view) {
+  return `${view?.kind}:${view?.id || ''}`;
+}
+
+function renderPaneAfterHide(pane) {
+  if (pane.id === state.activePaneId) {
+    renderResultCount();
+    updateScrollUI();
+    renderGrid({ preserveScroll: true });
+    renderInspector();
+  } else {
+    withActivePane(pane.id, () => renderResultCount());
+    schedulePaneGridRender(pane.id);
+  }
+}
+
+// Eagle's classifySelected takes the filed items out of the view they leave
+// as it files them (hiddenByCurrentFilter) and saves afterwards. These panes
+// hide them as the batch is sent; settleHiddenItems puts failures back.
+// `successor` ({ pane, successor }) selects the next item right away.
+function hideLeavingItems(panes, ids, { successor = null } = {}) {
+  const leaving = new Set(ids);
+  const entries = panes.map(pane => {
+    const removed = [];
+    pane.items.forEach((item, index) => { if (leaving.has(item.id)) removed.push({ item, index }); });
+    const selected = [...pane.selected].filter(id => leaving.has(id));
+    const counted = [...leaving].filter(id => pane.itemMap?.has(id) || pane.selected.has(id));
+    if (removed.length) {
+      pane.items = pane.items.filter(item => !leaving.has(item.id));
+      removed.forEach(({ item }) => pane.itemMap?.delete(item.id));
+    }
+    pane.total = Math.max(0, (Number(pane.total) || 0) - counted.length);
+    if ('totalCount' in pane) pane.totalCount = pane.total;
+    selected.forEach(id => pane.selected.delete(id));
+    const selectedBase = pane.selectedBase && leaving.has(pane.selectedBase.id) ? pane.selectedBase : null;
+    if (selectedBase) pane.selectedBase = null;
+    const viewKey = paneViewKey(pane.currentView);
+    notePendingHidden(`${pane.id} ${viewKey}`, leaving, 1);
+    if (removed.length || selected.length || counted.length) renderPaneAfterHide(pane);
+    return { pane, viewKey, dataRevision: pane.dataRevision || 0, removed, selected, counted, selectedBase, selectionAfter: null };
+  });
+  if (successor?.pane && entries.some(entry => entry.pane === successor.pane)) selectSuccessor(successor.pane, successor.successor, ids);
+  for (const entry of entries) entry.selectionAfter = new Set(entry.pane.selected);
+  return { ids: [...leaving], entries, settled: false };
+}
+
+// Once the batch is answered: the items that failed come back where they
+// were (and stay selected, as a failed batch leaves them), unless the pane
+// has moved on to another view; a pane that reloaded meanwhile reloads again.
+function settleHiddenItems(hidden, failedIds = []) {
+  if (!hidden || hidden.settled) return;
+  hidden.settled = true;
+  const failed = new Set(failedIds);
+  for (const entry of hidden.entries) {
+    const { pane } = entry;
+    notePendingHidden(`${pane.id} ${entry.viewKey}`, hidden.ids, -1);
+    if (!failed.size || !paneById(pane.id) || paneViewKey(pane.currentView) !== entry.viewKey) continue;
+    const back = entry.removed.filter(({ item }) => failed.has(item.id));
+    const reselect = entry.selected.filter(id => failed.has(id));
+    if ((pane.dataRevision || 0) !== entry.dataRevision) {
+      refresh({ reset: true, preserveScroll: true, paneId: pane.id }).catch(() => {});
+    } else {
+      const items = [...pane.items];
+      for (const { item, index } of back) {
+        if (pane.itemMap?.has(item.id)) continue;
+        items.splice(Math.min(index, items.length), 0, item);
+        pane.itemMap?.set(item.id, item);
+      }
+      pane.items = items;
+      pane.total = (Number(pane.total) || 0) + entry.counted.filter(id => failed.has(id)).length;
+      if ('totalCount' in pane) pane.totalCount = pane.total;
+    }
+    if (reselect.length && sameSelection(pane, entry.selectionAfter)) {
+      pane.selected = new Set(reselect);
+      if (entry.selectedBase && reselect.includes(entry.selectedBase.id)) pane.selectedBase = entry.selectedBase;
+    }
+    if (back.length || reselect.length || entry.counted.some(id => failed.has(id))) renderPaneAfterHide(pane);
+  }
+}
+
 // The inverse of item writes whose results carry `previous` (mutateSet):
 // each item gets back what the write replaced, checked against what the
 // write left, so an item changed again since is left alone.
@@ -10546,62 +10707,36 @@ async function addItemsToFolder(ids, folderId, folderName = '目标文件夹', l
   const verb = moving ? '移动' : '归类';
   const operationToken = beginForegroundOperation(`正在${verb} ${uniqueIds.length} 个素材…`, { key: `folder-${moving ? 'move' : 'add'}:${libraryPath}:${folderId}` });
   if (!operationToken) return true;
+  // Like Eagle's classifySelected, the items leave the views they no longer
+  // belong to as the batch is sent; failures come back.
+  const hidden = hideLeavingItems(panesLeftByFolderDelta(delta, libraryPath), uniqueIds);
   setSyncStatus(`正在${verb} ${uniqueIds.length} 个素材…`);
   try {
-    const results = await settleWithConcurrency(uniqueIds, id => withTimeout(
-      // A drop files like Eagle's classifySelected, auto tags included.
-      window.eagleMV.mutateSet({
-        id,
-        field: 'folders',
-        ...delta,
-        autoTags: 'always',
-        libraryPath
-      }),
-      15000,
-      'Eagle 归类请求超时'
-    ));
-    const failed = results.filter(result => !result.ok);
-    const succeeded = results.length - failed.length;
-    if (!succeeded) throw failed[0]?.error || new Error(`没有素材完成${verb}`);
-
-    if (moving && sourceFolderId) {
-      const movedIds = new Set();
-      results.forEach((res, idx) => { if (res?.ok) movedIds.add(uniqueIds[idx]); });
-      for (const pane of state.panes) {
-        if (pane.currentView.kind === 'folder' && pane.currentView.id === sourceFolderId
-          && !paneFolderScope(pane).includes(folderId)) {
-          pane.items = pane.items.filter(item => !movedIds.has(item.id));
-          movedIds.forEach(id => { pane.itemMap?.delete(id); });
-          pane.total = Math.max(0, (Number(pane.total) || 0) - movedIds.size);
-          if ('totalCount' in pane) pane.totalCount = pane.total;
-          movedIds.forEach(id => pane.selected.delete(id));
-          if (movedIds.has(pane.selectedBase?.id)) pane.selectedBase = null;
-          if (pane.id === state.activePaneId) {
-            renderResultCount();
-            updateScrollUI();
-            renderGrid({ preserveScroll: true });
-            renderInspector();
-          } else {
-            schedulePaneGridRender(pane.id);
-          }
-        }
-      }
-    }
+    // A drop files like Eagle's classifySelected, auto tags included.
+    const outcome = await runSetBatch(uniqueIds, {
+      field: 'folders',
+      ...delta,
+      autoTags: 'always',
+      libraryPath
+    }, 'Eagle 归类请求超时');
+    settleHiddenItems(hidden, outcome.failed);
+    const failed = outcome.failed;
+    const succeeded = outcome.succeeded.length;
+    if (!succeeded) throw outcome.firstError || new Error(`没有素材完成${verb}`);
 
     // Eagle's classifySelected notice, with 撤销 (P3-05).
-    const values = new Map();
-    results.forEach((result, index) => { if (result?.ok) values.set(uniqueIds[index], result.value); });
-    const edits = inverseItemEdits(values);
+    const edits = inverseItemEdits(outcome.values);
     const target = folderId ? `“${folderName || '目标文件夹'}”` : '';
     const done = folderId
       ? `${succeeded} 个项目已${moving ? '移动' : '添加'}至${target}.`
       : `${succeeded} 个项目已从“${libraryFolder(sourceFolderId)?.name || '文件夹'}”移除。`;
     toast(`${done}${failed.length ? ` · ${failed.length} 个失败` : ''}`, folderId ? 4000 : 5000,
       edits.length ? { undo: () => restoreItemEdits(edits, libraryPath) } : {});
-    if (failed.length) console.warn('Some dragged items could not be assigned:', failed.map(result => result.error?.message));
+    if (failed.length) console.warn('Some dragged items could not be assigned:', outcome.firstError?.message);
     if (state.library?.path === libraryPath) markFolderUsed(folderId, libraryPath);
     return true;
   } catch (error) {
+    settleHiddenItems(hidden, uniqueIds);
     toast(`${verb}失败：${error.message}`, 4600);
     return true;
   } finally {
@@ -10645,53 +10780,25 @@ async function handlePaneItemDrop(context) {
   if (sourceFolderId && sourceFolderId === targetFolderId) { toast('素材已经在这个文件夹中'); return true; }
   let operationToken = beginForegroundOperation(`${move ? '正在移动' : '正在复制'} ${ids.length} 个素材…`, { key: `pane-drop:${targetPaneId}` });
   if (!operationToken) return true;
+  const delta = folderMoveDelta(move && sourceFolderId ? (sourceFolderIds?.length ? sourceFolderIds : [sourceFolderId]) : null, targetFolderId);
+  const hidden = hideLeavingItems(panesLeftByFolderDelta(delta, libraryPath), ids);
   setSyncStatus(`${move ? '正在移动' : '正在复制'} ${ids.length} 个素材…`);
   try {
-    const results = await settleWithConcurrency(ids, id => withTimeout(
-      window.eagleMV.mutateSet({
-        id,
-        field: 'folders',
-        ...folderMoveDelta(move && sourceFolderId ? (sourceFolderIds?.length ? sourceFolderIds : [sourceFolderId]) : null, targetFolderId),
-        autoTags: 'always',
-        libraryPath
-      }),
-      15000,
-      'Eagle 归类请求超时'
-    ));
-    const failed = results.filter(result => !result.ok);
-    const succeeded = results.length - failed.length;
-    if (!succeeded) throw failed[0]?.error || new Error('没有素材完成归类');
-    if (failed.length) console.warn('Some dropped items could not be assigned:', failed.map(result => result.error?.message));
-
-    if (move && sourceFolderId) {
-      const movedIds = new Set();
-      results.forEach((res, idx) => { if (res?.ok) movedIds.add(ids[idx]); });
-      for (const pane of state.panes) {
-        if (pane.currentView.kind === 'folder' && pane.currentView.id === sourceFolderId
-          && !paneFolderScope(pane).includes(targetFolderId)) {
-          pane.items = pane.items.filter(item => !movedIds.has(item.id));
-          movedIds.forEach(id => { pane.itemMap?.delete(id); });
-          pane.total = Math.max(0, (Number(pane.total) || 0) - movedIds.size);
-          if ('totalCount' in pane) pane.totalCount = pane.total;
-          movedIds.forEach(id => pane.selected.delete(id));
-          if (movedIds.has(pane.selectedBase?.id)) pane.selectedBase = null;
-          if (pane.id === state.activePaneId) {
-            renderResultCount();
-            updateScrollUI();
-            renderGrid({ preserveScroll: true });
-            renderInspector();
-          } else {
-            schedulePaneGridRender(pane.id);
-          }
-        }
-      }
-    }
+    const outcome = await runSetBatch(ids, {
+      field: 'folders',
+      ...delta,
+      autoTags: 'always',
+      libraryPath
+    }, 'Eagle 归类请求超时');
+    settleHiddenItems(hidden, outcome.failed);
+    const failed = outcome.failed;
+    const succeeded = outcome.succeeded.length;
+    if (!succeeded) throw outcome.firstError || new Error('没有素材完成归类');
+    if (failed.length) console.warn('Some dropped items could not be assigned:', outcome.firstError?.message);
 
     // A drop between panes files like Eagle's classifySelected: its notice
     // and 撤销 (P3-05).
-    const values = new Map();
-    results.forEach((result, index) => { if (result?.ok) values.set(ids[index], result.value); });
-    const edits = inverseItemEdits(values);
+    const edits = inverseItemEdits(outcome.values);
     const movedOut = move && sourceFolderId;
     toast(`${succeeded} 个项目已${movedOut ? '移动' : '添加'}至“${libraryFolder(targetFolderId)?.name || '目标文件夹'}”.${failed.length ? ` · ${failed.length} 个失败` : ''}`, 4000,
       edits.length ? { undo: () => restoreItemEdits(edits, libraryPath) } : {});
@@ -10705,6 +10812,7 @@ async function handlePaneItemDrop(context) {
       .catch(error => console.warn('Drop target refresh after a completed drop:', error.message));
     setTimeout(() => refreshAllPanes({ reset: true, preserveScroll: true }).catch(() => {}), 0);
   } catch (error) {
+    settleHiddenItems(hidden, ids);
     toast(`${move ? '移动' : '复制'}失败：${error.message}`, 4200);
   } finally {
     setSyncStatus('所有窗口已同步');

@@ -480,12 +480,14 @@ test('item change events batch pane renders instead of repainting every pane imm
 
 test('bulk folder, rating, and trash operations use bounded batches with partial failure tracking', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer.js'), 'utf8');
-  for (const functionName of ['applyTrash', 'mutateSelectionSet', 'moveSelectionToFolder', 'setSelectionRating']) {
+  // Set deltas over a selection go out as one batch RPC (runSetBatch); other
+  // bulk writes are bounded per-item batches (runItemBatch).
+  for (const [functionName, runner] of [['applyTrash', 'runItemBatch('], ['mutateSelectionSet', 'runSetBatch('], ['moveSelectionToFolder', 'runSetBatch('], ['setSelectionRating', 'runItemBatch(']]) {
     const start = source.indexOf(`function ${functionName}`);
     const end = source.indexOf('\n}', start);
     const handler = source.slice(start, end);
     assert.ok(start >= 0, `${functionName} exists`);
-    assert.ok(handler.includes('runItemBatch('), `${functionName} batches Eagle writes`);
+    assert.ok(handler.includes(runner), `${functionName} batches Eagle writes`);
   }
   assert.ok(source.includes('settleBatchSelection(pane, selectionBefore, outcome.failed)'));
 });

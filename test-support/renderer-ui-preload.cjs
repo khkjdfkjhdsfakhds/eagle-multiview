@@ -23,6 +23,27 @@ window.__uiTestEmitFolderRename = name => {
   });
 };
 
+// The renderer files a selection through mutateSetBatch (DataHub.mutateSetBatch);
+// serve it from this bridge's per-item mutateSet, four at a time, in the batch
+// shape. Inlined because sandboxed preloads cannot require local files.
+const mutateSetBatch = async ({ ids = [], ...mutation } = {}) => {
+  const results = new Array(ids.length);
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < ids.length) {
+      const index = cursor++;
+      const id = ids[index];
+      try {
+        const value = await window.eagleMV.mutateSet({ ...mutation, id });
+        results[index] = { id, ok: true, item: value?.item ?? value, previous: value?.previous };
+      } catch (error) {
+        results[index] = { id, ok: false, error: { message: error?.message || '操作失败', code: error?.code || null } };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, ids.length) }, worker));
+  return { results };
+};
 const bridge = {
   platform: 'darwin',
   capabilities: {
@@ -60,6 +81,7 @@ const bridge = {
       if (window.__uiTestLibraryChanged === callback) window.__uiTestLibraryChanged = null;
     };
   },
+  mutateSetBatch,
   prepareNewWindow: () => null,
   newWindow: async data => {
     window.__uiTestCalls.push({ kind: 'new-window', data });

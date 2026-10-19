@@ -26,7 +26,7 @@
   window.eagleMV.query = queryItems;
   window.eagleMV.getItem = async id => items.find(item => item.id === id) || null;
   window.eagleMV.mediaURL = () => 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="#70899a"/></svg>');
-  for (const action of ['mutate', 'mutateSet', 'newWindow', 'setPinned', 'importFiles']) {
+  for (const action of ['mutate', 'mutateSet', 'mutateSetBatch', 'newWindow', 'setPinned', 'importFiles']) {
     window.eagleMV[action] = async () => { writes++; throw new Error('unexpected external action: ' + action); };
   }
   const menu = document.querySelector('#contextMenu');

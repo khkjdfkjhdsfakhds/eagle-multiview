@@ -11,6 +11,27 @@ items.push({ id: 'item-u', name: '未分类', ext: 'png', width: 100, height: 10
 const clone = value => structuredClone(value);
 
 window.__sectionCalls = [];
+// The renderer files a selection through mutateSetBatch (DataHub.mutateSetBatch);
+// serve it from this bridge's per-item mutateSet, four at a time, in the batch
+// shape. Inlined because sandboxed preloads cannot require local files.
+const mutateSetBatch = async ({ ids = [], ...mutation } = {}) => {
+  const results = new Array(ids.length);
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < ids.length) {
+      const index = cursor++;
+      const id = ids[index];
+      try {
+        const value = await window.eagleMV.mutateSet({ ...mutation, id });
+        results[index] = { id, ok: true, item: value?.item ?? value, previous: value?.previous };
+      } catch (error) {
+        results[index] = { id, ok: false, error: { message: error?.message || '操作失败', code: error?.code || null } };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, ids.length) }, worker));
+  return { results };
+};
 const bridge = {
   platform: 'darwin',
   capabilities: {
@@ -31,6 +52,7 @@ const bridge = {
     return { data: clone(data), total: data.length, nextOffset: data.length, hasMore: false };
   },
   getItem: async id => clone(items.find(item => item.id === id) || null),
+  mutateSetBatch,
   mutateSet: async ({ id, field, add = [], remove = [] }) => {
     const item = items.find(candidate => candidate.id === id);
     const values = new Set(item[field] || []);

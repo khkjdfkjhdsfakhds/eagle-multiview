@@ -54,6 +54,27 @@ if (process.argv.includes('--eaglemv-real-mutation-hub') || realMutationEvents) 
     mutationHub.on('query-invalidated', payload => listeners.onQueryInvalidated?.(clone(payload)));
   }
 }
+// The renderer files a selection through mutateSetBatch (DataHub.mutateSetBatch);
+// serve it from this bridge's per-item mutateSet, four at a time, in the batch
+// shape. Inlined because sandboxed preloads cannot require local files.
+const mutateSetBatch = async ({ ids = [], ...mutation } = {}) => {
+  const results = new Array(ids.length);
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < ids.length) {
+      const index = cursor++;
+      const id = ids[index];
+      try {
+        const value = await window.eagleMV.mutateSet({ ...mutation, id });
+        results[index] = { id, ok: true, item: value?.item ?? value, previous: value?.previous };
+      } catch (error) {
+        results[index] = { id, ok: false, error: { message: error?.message || '操作失败', code: error?.code || null } };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, ids.length) }, worker));
+  return { results };
+};
 const bridge = {
   platform: realHttpCapabilities ? 'web' : 'darwin',
   capabilities: { nativeDrag: false, hostDialogs: false, clipboardFiles: false, finder: false, openDefault: false, openOther: false, share: false, export: false, importLocal: false, customThumbnail: false, copyPath: false, webAccess: false },
@@ -84,6 +105,7 @@ const bridge = {
     Object.assign(item, payload.patch);
     return { ok: true, item: clone(item) };
   },
+  mutateSetBatch,
   mutateSet: async payload => {
     window.__audit.calls.push({ kind: 'mutate-set', ...clone(payload) });
     if (window.__audit.failIds.includes(payload.id)) throw new Error('fixture partial failure');
