@@ -268,7 +268,7 @@ async function setTagColor(libraryPath, tag, color) {
 
 const importPaths = createImportService({
   client,
-  ensureLibraryPath: libraryPath => hub.ensureLibraryPath(libraryPath),
+  ensureLibraryPath: (libraryPath, options) => hub.ensureLibraryPath(libraryPath, options),
   onInvalidate: reason => broadcast('hub:query-invalidated', { reason }),
   itemCache: hub.itemCache
 });
@@ -613,7 +613,8 @@ async function copyFolderTree({ sourceId, parentId = null, libraryPath, origin =
       await cloneNativeState();
       for (const id of pending) {
         // The same call persists the native pin/order map set by the script.
-        await hub.ensureLibraryPath(libraryPath);
+        // unsyncedCopyState below checks the library again with a fresh read.
+        await hub.ensureLibraryPath(libraryPath, { reuse: true });
         await client.updateItem(id, itemPatchById().get(id) || {});
       }
       const status = await unsyncedCopyState();
@@ -2375,15 +2376,20 @@ function setupIPC() {
     const libraryPath = EagleClient.normalizeLibraryPath(payload.libraryPath);
     if (!libraryPath) throw new Error('缺少资源库路径');
     if (EagleClient.normalizeLibraryPath(hub.library?.path) === libraryPath) return { switched: false, library: hub.library };
-    await client.switchLibrary(libraryPath);
-    if (!await client.waitForLibrary(libraryPath)) {
-      throw new Error('Eagle 未能在预期时间内完成切换，请稍后重试');
+    hub.beginLibrarySwitch();
+    try {
+      await client.switchLibrary(libraryPath);
+      if (!await client.waitForLibrary(libraryPath)) {
+        throw new Error('Eagle 未能在预期时间内完成切换，请稍后重试');
+      }
+      // connect() sees the path change and emits library-changed, which the hub
+      // listener broadcasts to every window and uses to refresh caches and
+      // supplemental items — the same flow as an Eagle-side switch.
+      const result = await hub.connect();
+      return { switched: true, library: result.library };
+    } finally {
+      hub.endLibrarySwitch();
     }
-    // connect() sees the path change and emits library-changed, which the hub
-    // listener broadcasts to every window and uses to refresh caches and
-    // supplemental items — the same flow as an Eagle-side switch.
-    const result = await hub.connect();
-    return { switched: true, library: result.library };
   });
   handleRPC('hub:query', (_event, query) => hub.query(query));
   handleRPC('hub:view-stats', (_event, query) => hub.viewStats(query));
@@ -3085,7 +3091,7 @@ function setupIPC() {
       await hub.ensureLibraryPath(libraryPath);
       if (payload.syncToEagle) {
         if ((folder.coverId || null) !== (payload.eagleCoverId || null)) throw new Error('Eagle 封面已变化，请刷新后重试');
-        await executeNativeSync({ client, ensureLibraryPath: value => hub.ensureLibraryPath(value),
+        await executeNativeSync({ client, ensureLibraryPath: (value, options) => hub.ensureLibraryPath(value, options),
           input: { kind: 'cover', libraryPath, folderId, itemId, before: folder.coverId || null },
           verify: async () => (findFolder(await client.folderTree(), folderId)?.coverId || null) === itemId });
         await hub.connect({ notify: true });
@@ -3116,7 +3122,7 @@ function setupIPC() {
       verify = async () => JSON.stringify(siblingFolders(await client.folderTree(), folderId).map(folder => folder.id)) === JSON.stringify(ids);
     }
     const result = await manualOrderStore.move(payload, async () => {
-      if (input) await executeNativeSync({ client, ensureLibraryPath: value => hub.ensureLibraryPath(value), input, verify });
+      if (input) await executeNativeSync({ client, ensureLibraryPath: (value, options) => hub.ensureLibraryPath(value, options), input, verify });
     }, { isLive: payload.kind === 'items' ? liveItemCheck(payload.libraryPath) : null });
     result.syncedToEagle = Boolean(result.ok && input);
     if (result.syncedToEagle) await hub.connect({ notify: true });
@@ -3145,7 +3151,7 @@ function setupIPC() {
       increase: increase !== false
     });
     const entries = block.map((id, index) => ({ id, before: byId.get(id).order?.[folderId] ?? null, value: values[index] }));
-    await executeNativeSync({ client, ensureLibraryPath: value => hub.ensureLibraryPath(value),
+    await executeNativeSync({ client, ensureLibraryPath: (value, options) => hub.ensureLibraryPath(value, options),
       input: { kind: 'items', libraryPath, folderId, entries }, persistIds: block,
       verify: async () => {
         const current = await client.getItems(block);
@@ -3170,7 +3176,7 @@ function setupIPC() {
         if (Object.hasOwn(eaglePins, id) && eaglePins[id] !== before) throw new Error('Eagle 置顶状态已变化，请刷新后重试');
         return { id, before, value: pinned ? stamp - index : null };
       });
-      await executeNativeSync({ client, ensureLibraryPath: value => hub.ensureLibraryPath(value),
+      await executeNativeSync({ client, ensureLibraryPath: (value, options) => hub.ensureLibraryPath(value, options),
         input: { kind: 'pins', libraryPath, folderId, entries }, persistIds: uniqueIds,
         verify: async () => {
           const current = await client.getItems(uniqueIds);

@@ -346,6 +346,104 @@ test('a library that stays switched still cancels the queued write', async () =>
   await assert.rejects(hub.ensureLibraryPath('/library'), error => error.code === 'LIBRARY_CHANGED');
 });
 
+test('checks outside a batch always read, even right after another read', async () => {
+  const client = countingLibraryClient({ id: 'A' });
+  const hub = new DataHub(client);
+  hub.library = { path: '/library', folders: [] };
+  await hub.ensureLibraryPath('/library');
+  await hub.ensureLibraryPath('/library');
+  assert.equal(client.libraryReads, 2);
+  client.libraryPath = '/other';
+  await assert.rejects(hub.ensureLibraryPath('/library'), error => error.code === 'LIBRARY_CHANGED');
+});
+
+function countingLibraryClient(item) {
+  const client = new FakeClient(item);
+  client.libraryReads = 0;
+  client.writes = [];
+  const read = client.libraryInfo.bind(client);
+  client.libraryInfo = async () => { client.libraryReads += 1; return read(); };
+  client.items = new Map();
+  client.getItem = async id => structuredClone(client.items.get(id) || { id, folders: [], tags: [], modificationTime: 1 });
+  client.updateItem = async (id, patch) => {
+    client.writes.push({ id, library: client.libraryPath });
+    const next = { ...(client.items.get(id) || { id, folders: [], tags: [], modificationTime: 1 }), ...structuredClone(patch) };
+    client.items.set(id, next);
+    return structuredClone(next);
+  };
+  return client;
+}
+
+test('a batch of writes shares one fresh library check instead of three per item', async () => {
+  const client = countingLibraryClient({ id: 'A' });
+  const hub = new DataHub(client);
+  hub.library = { path: '/library', folders: [] };
+  const ids = Array.from({ length: 50 }, (_, index) => `I${index}`);
+  const results = await Promise.all(ids.map(id => hub.mutateSet({ id, field: 'folders', add: ['F'], libraryPath: '/library' })));
+  assert.ok(results.every(result => result.ok));
+  assert.equal(client.writes.length, 50);
+  assert.equal(client.libraryReads, 1, 'concurrent first checks share one read and the rest reuse it');
+});
+
+test('a library switch noticed mid-batch cancels every later write', async () => {
+  const client = countingLibraryClient({ id: 'A' });
+  const hub = new DataHub(client);
+  client.folders = [{ id: 'F', children: [] }];
+  client.appInfo = async () => ({ version: '4.0.0' });
+  await hub.connect();
+  assert.equal((await hub.mutateSet({ id: 'I1', field: 'folders', add: ['F'], libraryPath: '/library' })).ok, true);
+  client.libraryPath = '/other';
+  await hub.poll();
+  assert.equal(hub.library.path, '/other');
+  await assert.rejects(hub.mutateSet({ id: 'I2', field: 'folders', add: ['F'], libraryPath: '/library' }), error => error.code === 'LIBRARY_CHANGED');
+  await assert.rejects(hub.mutate({ id: 'I3', patch: { name: 'x' }, base: {}, libraryPath: '/library' }), error => error.code === 'LIBRARY_CHANGED');
+  assert.deepEqual(client.writes.map(write => write.id), ['I1']);
+});
+
+test('a switch nobody has polled yet is caught once the shared check expires', async () => {
+  const client = countingLibraryClient({ id: 'A' });
+  const hub = new DataHub(client);
+  hub.library = { path: '/library', folders: [] };
+  hub.libraryPathTrustMs = 40;
+  await hub.mutateSet({ id: 'I1', field: 'folders', add: ['F'], libraryPath: '/library' });
+  client.libraryPath = '/other';
+  await new Promise(resolve => setTimeout(resolve, 60));
+  await assert.rejects(hub.mutateSet({ id: 'I2', field: 'folders', add: ['F'], libraryPath: '/library' }), error => error.code === 'LIBRARY_CHANGED');
+  assert.deepEqual(client.writes.map(write => write.id), ['I1']);
+});
+
+test('a failed read, an older disagreeing read or a MultiView switch withdraws the shared check', async () => {
+  const client = countingLibraryClient({ id: 'A' });
+  const hub = new DataHub(client);
+  hub.library = { path: '/library', folders: [] };
+  await hub.ensureLibraryPath('/library');
+  assert.equal(hub.libraryPathTrusted('/library'), true);
+
+  const fail = client.libraryInfo;
+  client.libraryInfo = async () => { throw new Error('offline'); };
+  await assert.rejects(hub.readLibraryInfo());
+  assert.equal(hub.libraryPathTrusted('/library'), false);
+  client.libraryInfo = fail;
+
+  await hub.ensureLibraryPath('/library');
+  hub.noteLibraryPath('/other', hub.libraryPathSeen.sentAt - 1, hub.libraryEpoch);
+  assert.equal(hub.libraryPathTrusted('/library'), false);
+
+  await hub.ensureLibraryPath('/library');
+  hub.beginLibrarySwitch();
+  const reads = client.libraryReads;
+  await hub.ensureLibraryPath('/library', { reuse: true });
+  await hub.ensureLibraryPath('/library', { reuse: true });
+  assert.equal(client.libraryReads, reads + 2, 'every check reads while a switch is in progress');
+  hub.endLibrarySwitch();
+  await hub.ensureLibraryPath('/library', { reuse: true });
+  assert.equal(client.libraryReads, reads + 2, 'after the switch a fresh read is shared again');
+
+  await hub.ensureLibraryPath('/library');
+  hub.libraryEpoch += 1;
+  assert.equal(hub.libraryPathTrusted('/library'), false, 'a newer library epoch never reuses the old read');
+});
+
 test('connect broadcasts a library switch so already-open windows cannot remain on the old library', async () => {
   const client = new FakeClient({ id: 'A' });
   client.appInfo = async () => ({ version: '4.0' });
