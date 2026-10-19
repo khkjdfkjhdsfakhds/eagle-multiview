@@ -6373,6 +6373,34 @@ function previewImageURL(item) {
   return previewImageSource(item)?.url || null;
 }
 
+// Eagle's forceFitImageSize: the preview opens on the thumbnail, laid out at
+// the original's size, and the original replaces it once decoded (a large
+// PNG takes a few hundred ms). Animated and EXIF-rotated images go straight
+// to the original, as in Eagle; GIF, SVG and the stand-in previews keep their
+// own path.
+function previewOpensOnThumbnail(item) {
+  const ext = String(item?.ext || '').toLowerCase();
+  if (!['jpg', 'jpeg', 'png', 'webp', 'avif', 'bmp'].includes(ext)) return false;
+  if (item.animated || (item.orientation && Number(item.orientation) !== 1)) return false;
+  return Number(item.width) > 0 && Number(item.height) > 0;
+}
+
+// The box the original will take, while its thumbnail stands in; null once
+// the original shows (or when there is no room to measure yet).
+function pendingOriginalBox(image, actual) {
+  const width = Number(image.dataset.previewWidth);
+  const height = Number(image.dataset.previewHeight);
+  if (!image.dataset.previewOriginal || !(width > 0) || !(height > 0)) return null;
+  if (actual) return { width, height };
+  const media = image.parentElement;
+  const style = getComputedStyle(media);
+  const roomWidth = media.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  const roomHeight = media.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+  if (!(roomWidth > 0) || !(roomHeight > 0)) return null;
+  const scale = Math.min(1, roomWidth / width, roomHeight / height);
+  return { width: width * scale, height: height * scale };
+}
+
 // Eagle's getPDFPath: viewer.html?path=<file>&locale=<language>&theme=<theme>,
 // served by the web host from the installed Eagle app (lib/web-server.js).
 function eaglePdfViewerURL(item) {
@@ -6392,6 +6420,9 @@ function mediaMarkup(item) {
   // gets a direct file:// URL resolved asynchronously in setupPreviewMedia.
   if (ext === 'pdf') return `<embed data-pdf-item="${escapeHTML(item.id)}" type="application/pdf" width="100%" height="100%">`;
   const imageURL = previewImageURL(item);
+  if (imageURL && previewOpensOnThumbnail(item)) {
+    return `<img src="${mediaURL('thumb', item.id)}" data-preview-original="${imageURL}" data-preview-width="${Number(item.width)}" data-preview-height="${Number(item.height)}" alt="${escapeHTML(item.name)}" draggable="false">`;
+  }
   if (imageURL) return `<img src="${imageURL}" alt="${escapeHTML(item.name)}" draggable="false">`;
   return `<div class="unsupported-preview"><img src="${mediaURL('thumb', item.id)}" alt="${escapeHTML(item.name)}" draggable="false"><p>${escapeHTML(String(item.ext || '文件').toUpperCase())} 无法直接预览${hasCapability('openDefault') ? '<br><span>按 ⇧Enter 使用默认应用打开</span>' : ''}</p></div>`;
 }
@@ -6447,8 +6478,9 @@ function renderPreviewZoom() {
   const actual = zoom.mode === 'actual';
   image.style.maxWidth = actual ? 'none' : '100%';
   image.style.maxHeight = actual ? 'none' : '100%';
-  image.style.width = 'auto';
-  image.style.height = 'auto';
+  const pending = pendingOriginalBox(image, actual);
+  image.style.width = pending ? `${pending.width}px` : 'auto';
+  image.style.height = pending ? `${pending.height}px` : 'auto';
   image.style.transform = (zoom.x === 0 && zoom.y === 0 && zoom.scale === 1)
     ? ''
     : `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})`;
@@ -6508,18 +6540,34 @@ function setupPreviewMedia() {
     image.setAttribute('draggable', 'false');
     image.addEventListener('dragstart', event => event.preventDefault());
     image.classList.add('preview-image');
-    image.addEventListener('load', () => { if (validOwner()) withActivePane(owner.id, () => renderPreviewZoom()); }, { once: true });
+    image.addEventListener('load', () => { if (validOwner()) withActivePane(owner.id, () => renderPreviewZoom()); });
+    // The thumbnail stands in until the original is decoded off-screen; a
+    // missing thumbnail (or a failed decode) hands over to the original at
+    // once, whose own load or error then decides as before.
+    const original = image.dataset.previewOriginal;
+    const showOriginal = () => {
+      if (!image.dataset.previewOriginal || !validOwner() || !image.isConnected) return;
+      delete image.dataset.previewOriginal;
+      image.src = original;
+      withActivePane(owner.id, () => renderPreviewZoom());
+    };
+    if (original) {
+      const decoded = new Image();
+      decoded.decoding = 'async';
+      decoded.src = original;
+      decoded.decode().then(showOriginal, showOriginal);
+    }
     // Eagle can hold an index entry whose file is gone (or a type with no
     // generated preview). A broken-image glyph in the middle of the modal is
     // worse than saying so.
-    const token = state.previewToken;
     image.addEventListener('error', () => {
       if (!validOwner() || !image.isConnected) return;
+      if (image.dataset.previewOriginal) return showOriginal();
       withActivePane(owner.id, () => {
         const item = itemById(state.previewId);
         $('#modalMedia').innerHTML = `<div class="unsupported-preview"><p>无法读取这个素材的图像<br><span>${escapeHTML(String(item?.ext || '文件').toUpperCase())} · 原文件可能已被移动或删除</span></p></div>`;
       });
-    }, { once: true });
+    });
   }
   const pdfViewer = $('#modalMedia iframe[data-pdf-viewer]');
   if (pdfViewer) {

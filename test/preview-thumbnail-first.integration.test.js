@@ -1,0 +1,32 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
+
+test('the preview opens on the thumbnail at the original size and swaps in the decoded original, like Eagle', { timeout: 30000 }, async () => {
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const { stdout } = await promisify(execFile)(require('../test-support/electron-binary.cjs'), ['--disable-logging', require.resolve('../test-support/preview-thumbnail-first-probe.cjs')], { env, timeout: 25000 });
+  const line = stdout.split('\n').find(entry => entry.startsWith('EAGLEMV_PREVIEW_THUMB '));
+  assert.ok(line, `missing preview thumbnail result: ${stdout}`);
+  const r = JSON.parse(line.slice('EAGLEMV_PREVIEW_THUMB '.length));
+  const scale = Math.min(1, r.room.width / 2400, r.room.height / 1600);
+  const fitted = { width: Math.round(2400 * scale), height: Math.round(1600 * scale) };
+  assert.ok(scale < 1, 'the large fixture is fitted down');
+  assert.deepEqual(r.largeEarly, { src: 'eaglemv://thumb/large', pending: true, ...fitted, preview: true }, 'the thumbnail takes the fitted box of the original');
+  assert.deepEqual(r.largeActualEarly, { src: 'eaglemv://thumb/large', pending: true, width: 2400, height: 1600, preview: true }, '原始大小 lays the thumbnail out at the original pixels');
+  assert.deepEqual(r.largeLate, { src: 'eaglemv://original/large', pending: false, ...fitted, preview: true });
+  assert.deepEqual(r.swaps[0], { id: 'large', naturalWidth: 2400, ...fitted }, 'the original is already decoded when it takes over, in the same box');
+  assert.ok(r.swaps.filter(swap => swap.id !== 'broken').every(swap => swap.naturalWidth > 40), `no frame shows the thumbnail at its own size: ${JSON.stringify(r.swaps)}`);
+  assert.deepEqual([r.smallEarly.width, r.smallEarly.height], [400, 300]);
+  assert.equal(r.smallLate.src, 'eaglemv://original/small');
+  assert.deepEqual(r.nothumbLate, { src: 'eaglemv://original/nothumb', pending: false, width: 400, height: 300, preview: true }, 'no thumbnail: the original shows as before');
+  assert.match(r.brokenLate.text, /无法读取这个素材的图像/, 'a missing original still says so');
+  assert.equal(r.anim.src, 'eaglemv://original/anim', 'GIFs keep loading the original directly');
+  assert.equal(r.anim.pending, false);
+  assert.equal(r.rotated.src, 'eaglemv://original/rotated', 'EXIF-rotated images skip the thumbnail, as in Eagle');
+  assert.equal(r.lateEarly.src, 'eaglemv://thumb/late');
+  assert.deepEqual(r.switched, { src: 'eaglemv://original/small', pending: false, width: 400, height: 300, preview: true }, 'a late original from the previous item never lands on the next one');
+  assert.ok(!r.swaps.some(swap => swap.id === 'late'));
+});

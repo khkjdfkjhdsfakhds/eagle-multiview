@@ -12,8 +12,9 @@ const renderer = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer.js'
 
 test('the preview markup and the prefetch share one image-URL resolver', () => {
   assert.ok(renderer.includes('function previewImageSource(item) {'));
-  assert.ok(renderer.includes('  const imageURL = previewImageURL(item);\n  if (imageURL) return `<img src="${imageURL}"'),
-    'mediaMarkup renders whatever previewImageURL resolves');
+  assert.ok(renderer.includes('  const imageURL = previewImageURL(item);\n  if (imageURL && previewOpensOnThumbnail(item)) {\n    return `<img src="${mediaURL(\'thumb\', item.id)}" data-preview-original="${imageURL}"'),
+    'mediaMarkup renders whatever previewImageURL resolves, behind the thumbnail when Eagle would');
+  assert.ok(renderer.includes('  if (imageURL) return `<img src="${imageURL}"'));
   assert.ok(renderer.includes('  const source = previewImageSource(item);\n  if (!source) return;'),
     'the prefetch skips anything the preview would not render as an image');
   // Only one place decides that PSD/TIFF/HEIC/RAW use the generated preview.
