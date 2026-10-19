@@ -1,16 +1,20 @@
 'use strict';
 
 (function exposeSortMemory(root, factory) {
-  const api = factory();
+  const folderIndex = typeof module === 'object' && module.exports
+    ? require('./folder-index')
+    : root.EagleMVFolderIndex;
+  const api = factory(folderIndex);
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) root.EagleMVSortMemory = api;
-})(typeof window !== 'undefined' ? window : globalThis, () => {
+})(typeof window !== 'undefined' ? window : globalThis, folderIndex => {
   const STORAGE_KEY = 'eaglemv.sortPrefs';
   const SORT_CASCADE_KEY = 'eaglemv.sortCascade';
   const MAX_VIEWS_PER_LIBRARY = 400;
 
   function findFolderNode(nodes, targetId) {
     if (!nodes || !targetId) return null;
+    if (Array.isArray(nodes)) return folderIndex.indexedFolder(nodes, targetId);
     const list = Array.isArray(nodes) ? nodes : [nodes];
     for (const node of list) {
       if (!node || typeof node !== 'object') continue;
@@ -23,6 +27,7 @@
 
   function findFolderPath(nodes, targetId, trail = []) {
     if (!nodes || !targetId) return [];
+    if (Array.isArray(nodes) && !trail.length) return folderIndex.indexedFolderPath(nodes, targetId);
     const list = Array.isArray(nodes) ? nodes : [nodes];
     for (const node of list) {
       if (!node || typeof node !== 'object') continue;

@@ -5,7 +5,12 @@
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) root.EagleMVFolderNavigation = api;
 })(typeof window !== 'undefined' ? window : globalThis, () => {
+  const { indexedFolder, indexedFolderPath } = typeof module === 'object' && module.exports
+    ? require('./folder-index.js')
+    : window.EagleMVFolderIndex;
+
   function findFolder(nodes, id) {
+    if (Array.isArray(nodes)) return indexedFolder(nodes, id);
     for (const folder of nodes || []) {
       if (folder.id === id) return folder;
       const child = findFolder(folder.children, id);
@@ -15,6 +20,7 @@
   }
 
   function findFolderPath(nodes, id, trail = []) {
+    if (Array.isArray(nodes) && !trail.length) return indexedFolderPath(nodes, id);
     for (const folder of nodes || []) {
       const next = [...trail, folder];
       if (folder.id === id) return next;

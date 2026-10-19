@@ -4,10 +4,13 @@
   const querySpec = typeof module === 'object' && module.exports
     ? require('./query-spec')
     : root.EagleMVQuerySpec;
-  const api = factory(querySpec);
+  const folderIndex = typeof module === 'object' && module.exports
+    ? require('./folder-index')
+    : root.EagleMVFolderIndex;
+  const api = factory(querySpec, folderIndex);
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) root.EagleMVPanestate = api;
-})(typeof window !== 'undefined' ? window : globalThis, querySpec => {
+})(typeof window !== 'undefined' ? window : globalThis, (querySpec, folderIndex) => {
   // Query structure, defaults, and filter detection all derive from the
   // declarative field table in query-spec.js.
   const { createQuery, filtersActive, filterCount, normalizeRange } = querySpec;
@@ -464,14 +467,7 @@
 
   function findFolderInTree(folders, id) {
     if (!id || !Array.isArray(folders)) return null;
-    for (const folder of folders) {
-      if (folder?.id === id) return folder;
-      if (Array.isArray(folder?.children) && folder.children.length) {
-        const found = findFolderInTree(folder.children, id);
-        if (found) return found;
-      }
-    }
-    return null;
+    return folderIndex.indexedFolder(folders, id);
   }
 
   function validateSessionView(view, folders = [], smartFolders = []) {

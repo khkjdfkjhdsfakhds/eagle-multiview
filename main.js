@@ -11,6 +11,7 @@ const { EagleClient } = require('./lib/eagle-client');
 const querySpec = require('./src/query-spec');
 const paneState = require('./src/pane-state');
 const eagleOrder = require('./src/eagle-order');
+const { indexedFolder } = require('./src/folder-index');
 const { buildIdentity } = require('./lib/app-identity');
 const { ThumbnailOperations } = require('./lib/thumbnail-operations');
 const { fileInDirectory } = require('./lib/item-paths');
@@ -1636,7 +1637,9 @@ async function resolveMediaURL(kind, id) {
   if (!id) return null;
   if (kind === 'folder') {
     const libraryPath = hub.library?.path;
-    const folder = findFolder(hub.library?.folders, id);
+    // Every folder card asks for its cover; the hub's published tree is
+    // never edited in place, so its cached index stays exact.
+    const folder = indexedFolder(hub.library?.folders, id);
     if (!folder || folder.password) return null;
     if (libraryPath) {
       try {
