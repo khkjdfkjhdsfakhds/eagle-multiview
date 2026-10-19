@@ -6410,8 +6410,12 @@ function eaglePdfViewerURL(item) {
 function mediaMarkup(item) {
   const url = mediaURL('original', item.id);
   const ext = String(item.ext || '').toLowerCase();
-  if (['mp4', 'mov', 'm4v', 'webm', 'mkv'].includes(ext)) return `<video src="${url}" controls autoplay playsinline></video>`;
-  if (['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg'].includes(ext)) return `<audio src="${url}" controls autoplay></audio>`;
+  // The desktop plays the file itself, as Eagle does (setupPreviewMedia sets
+  // the file:// URL): through the eaglemv: protocol a 100 MB video took
+  // ~0.4 s to its first frame. Web clients stream /media.
+  const source = isWebClient ? `src="${url}"` : `data-media-item="${escapeHTML(item.id)}" data-media-stream="${url}"`;
+  if (['mp4', 'mov', 'm4v', 'webm', 'mkv'].includes(ext)) return `<video ${source} controls autoplay playsinline></video>`;
+  if (['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg'].includes(ext)) return `<audio ${source} controls autoplay></audio>`;
   // Web clients open Eagle's own pdf.js viewer, as Eagle's preview does
   // (phone and tablet WebViews cannot show a PDF <embed>); setupPreviewMedia
   // loads it once the host confirms it can serve it.
@@ -6586,6 +6590,20 @@ function setupPreviewMedia() {
         $('#modalMedia').innerHTML = `<div class="unsupported-preview"><img src="${mediaURL('thumb', item.id)}" alt="${escapeHTML(item.name)}" draggable="false"><p>PDF 无法在此预览<br><span>主机上找不到 Eagle 的 PDF 查看器</span></p></div>`;
       });
     });
+  }
+  const directMedia = $('#modalMedia [data-media-item]');
+  if (directMedia) {
+    // Without a file path (or if the file will not play directly) the
+    // protocol stream it used before takes over.
+    const stream = () => {
+      if (!validOwner() || !directMedia.isConnected || directMedia.getAttribute('src') === directMedia.dataset.mediaStream) return;
+      directMedia.src = directMedia.dataset.mediaStream;
+    };
+    directMedia.addEventListener('error', () => { if (directMedia.getAttribute('src')?.startsWith('file:')) stream(); }, { once: true });
+    window.eagleMV.fileURL(directMedia.dataset.mediaItem).then(fileURL => {
+      if (!fileURL) return stream();
+      if (validOwner() && directMedia.isConnected) directMedia.src = fileURL;
+    }, stream);
   }
   const pdfEmbed = $('#modalMedia embed[data-pdf-item]');
   if (pdfEmbed) {
