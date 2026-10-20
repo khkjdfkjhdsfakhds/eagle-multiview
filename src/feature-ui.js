@@ -34,13 +34,34 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
     }
     return out;
   }
+  // One walk per folder tree, looked up by id. Trees are replaced, never
+  // edited in place, so an index stays exact for its tree; a drag consults it
+  // on every dragover (a fresh walk of ~5,900 folders took ~1.5 ms each).
+  const treeIndexes = new WeakMap();
+  function treeIndex(folders) {
+    const key = folders || [];
+    let index = treeIndexes.get(key);
+    if (!index) {
+      const entries = walk(key);
+      const byId = new Map();
+      for (const entry of entries) if (!byId.has(entry.folder.id)) byId.set(entry.folder.id, entry);
+      index = { entries, byId };
+      treeIndexes.set(key, index);
+    }
+    return index;
+  }
+  // The folder itself or one of its descendants.
+  function withinFolder(byId, folderId, ancestorId) {
+    for (let id = folderId; id; id = byId.get(id)?.parent) if (id === ancestorId) return true;
+    return false;
+  }
   async function moveFolder(id, target = undefined, frozen = null) {
     if (!api.moveFolder || !canStart() || moving || activeDialog) return;
     const ctx = { ...(frozen || context()) };
-    const entries = walk(ctx.folders);
-    const source = entries.find(entry => entry.folder.id === id);
-    if (!source) return;
-    if (target !== undefined && target !== null && !entries.some(entry => entry.folder.id === target)) {
+    const { entries, byId } = treeIndex(ctx.folders);
+    if (!byId.has(id)) return;
+    const source = { ...byId.get(id) };
+    if (target !== undefined && target !== null && !byId.has(target)) {
       notify('目标文件夹已不存在，请刷新后重新选择。'); return;
     }
     if (frozen?.sourceId === id && Object.hasOwn(frozen, 'sourceParentId')) source.parent = frozen.sourceParentId;
@@ -128,10 +149,10 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
   async function moveFolders(ids = []) {
     if (!api.moveFolder || !canStart() || moving || activeDialog) return;
     const ctx = { ...context() };
-    const entries = walk(ctx.folders);
+    const { entries, byId } = treeIndex(ctx.folders);
     const picked = new Set(ids);
     const insidePicked = entry => {
-      for (let parent = entry.parent; parent; parent = entries.find(candidate => candidate.folder.id === parent)?.parent) {
+      for (let parent = entry.parent; parent; parent = byId.get(parent)?.parent) {
         if (picked.has(parent)) return true;
       }
       return false;
@@ -202,10 +223,10 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
   async function copyFolder(id, target = undefined, frozen = null, placement = null) {
     if (!api.copyFolder || !canStart() || moving || activeDialog) return;
     const ctx = { ...(frozen || context()) };
-    const entries = walk(ctx.folders);
-    const source = entries.find(entry => entry.folder.id === id);
+    const { entries, byId } = treeIndex(ctx.folders);
+    const source = byId.get(id);
     if (!source) return;
-    if (target !== undefined && target !== null && !entries.some(entry => entry.folder.id === target)) {
+    if (target !== undefined && target !== null && !byId.has(target)) {
       notify('目标文件夹已不存在，请刷新后重新选择。'); return;
     }
     const excluded = new Set(walk([source.folder]).map(entry => entry.folder.id));
@@ -288,28 +309,46 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
   let dragAttached = false;
   let activeFolderDrag = null;
   let highlighted = null;
+  let highlightedFeedback = '';
   const clearFeedback = () => {
     highlighted?.removeAttribute('data-folder-node-drop');
     highlighted?.removeAttribute('data-manual-drop');
     highlighted = null;
+    highlightedFeedback = '';
+  };
+  // Writes only when the target or its look changes: a dragover fires many
+  // times a second, and every attribute write forced the next read to lay
+  // the page out again.
+  const showFeedback = (node, attribute, value) => {
+    if (highlighted === node && highlightedFeedback === `${attribute}=${value}`) return;
+    clearFeedback();
+    highlighted = node; highlightedFeedback = `${attribute}=${value}`;
+    node.setAttribute(attribute, value);
   };
   function attachFolderDrag() {
     if (dragAttached) return;
     dragAttached = true;
     const isFolderDrag = event => Array.from(event.dataTransfer?.types || []).includes(FOLDER_TYPE);
-    const destination = event => {
+    const treeRowAt = (x, y) => document.elementFromPoint(x, y)?.closest?.('#folderTree .folder-row[data-folder-node-id]') || null;
+    // The row ending at most 20px above the pointer. Rows of every depth reach
+    // the tree's right edge and stack without gaps, so probing that edge finds
+    // it without measuring every row (a fully expanded tree has ~6,000).
+    const rowEndingAbove = event => {
+      const x = document.querySelector('#folderTree').getBoundingClientRect().right - 2;
+      const under = treeRowAt(x, event.clientY);
+      const row = under ? treeRowAt(x, under.getBoundingClientRect().top - 1) : treeRowAt(x, event.clientY - 20);
+      if (!row) return null;
+      const rect = row.getBoundingClientRect();
+      return rect.height && event.clientY >= rect.bottom && event.clientY <= rect.bottom + 20 ? row : null;
+    };
+    const destination = (event, ctx) => {
       let node = event.target.closest?.('[data-folder-node-id], [data-folder-node-root], [data-crumb-folder-id], [data-crumb-root]');
       // The space immediately below the final visible child is its after slot.
-      if (!node && event.target.closest?.('#folderTree')) {
-        node = [...document.querySelectorAll('#folderTree .folder-row[data-folder-node-id]')].reverse().find(row => {
-          const rect = row.getBoundingClientRect();
-          return rect.height && event.clientY >= rect.bottom && event.clientY <= rect.bottom + 20;
-        });
-      }
+      if (!node && event.target.closest?.('#folderTree')) node = rowEndingAbove(event);
       if (!node) {
         const pane = event.target.closest?.('.content-pane[data-pane-id]');
         if (!pane) return null;
-        const parentId = context().paneDestination?.(pane.dataset.paneId);
+        const parentId = ctx.paneDestination?.(pane.dataset.paneId);
         return parentId === undefined ? null : { node: pane, parentId };
       }
       const parentId = node.hasAttribute('data-folder-node-root') || node.hasAttribute('data-crumb-root')
@@ -318,11 +357,10 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
         const rect = node.getBoundingClientRect();
         const point = (event.clientY - rect.top) / rect.height;
         if (point <= .25 || point >= .75) {
-          const entries = walk(context().folders);
-          const entry = entries.find(entry => entry.folder.id === parentId);
+          const { byId } = treeIndex(ctx.folders);
+          const entry = byId.get(parentId);
           if (!entry) return null;
-          const ctx = context();
-          const rawSiblings = entry.parent === null ? ctx.folders : entries.find(item => item.folder.id === entry.parent)?.folder.children || [];
+          const rawSiblings = entry.parent === null ? ctx.folders : byId.get(entry.parent)?.folder.children || [];
           const siblings = ctx.folderOrder ? ctx.folderOrder(entry.parent, rawSiblings) : rawSiblings;
           return { node, parentId: entry.parent, placement: { anchorId: parentId,
             position: point <= .25 ? 'before' : 'after', targetSiblingIds: siblings.map(folder => folder.id),
@@ -334,19 +372,19 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
     const allowed = (payload, destination, ctx, { copy = false } = {}) => {
       const target = destination.parentId;
       if (!payload || payload.libraryPath !== ctx.libraryPath) return false;
-      const entries = walk(ctx.folders);
-      if (target !== null && !entries.some(entry => entry.folder.id === target)) return false;
-      const source = entries.find(entry => entry.folder.id === payload.id);
+      const { byId } = treeIndex(ctx.folders);
+      if (target !== null && !byId.has(target)) return false;
+      const source = byId.get(payload.id);
       // A copy may land right next to its source; a move onto itself is a no-op.
       if (!source || (!copy && !destination.placement && target === payload.baseParentId)
         || (!copy && destination.placement?.anchorId === payload.id)) return false;
-      return !walk([source.folder]).some(entry => entry.folder.id === target);
+      return !withinFolder(byId, target, source.folder.id);
     };
     document.addEventListener('dragstart', event => {
       const sourceNode = event.target.closest?.('[data-folder-node-id]');
       if (!sourceNode || !event.dataTransfer) { activeFolderDrag = null; clearFeedback(); return; }
       const ctx = context();
-      const source = walk(ctx.folders).find(entry => entry.folder.id === sourceNode.dataset.folderNodeId);
+      const source = treeIndex(ctx.folders).byId.get(sourceNode.dataset.folderNodeId);
       if (!source || !ctx.libraryPath || activeDialog || moving || !canStart()) { event.preventDefault(); return; }
       activeFolderDrag = { id: source.folder.id, libraryPath: ctx.libraryPath, baseParentId: source.parent };
       event.dataTransfer.setData(FOLDER_TYPE, JSON.stringify(activeFolderDrag));
@@ -358,15 +396,15 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
     document.addEventListener('dragover', event => {
       if (!isFolderDrag(event)) return;
       event.preventDefault(); event.stopImmediatePropagation();
-      clearFeedback();
-      const target = destination(event);
-      if (!target) { event.dataTransfer.dropEffect = 'none'; return; }
+      // Reads (the target and its rect) come before any write.
+      const ctx = context();
+      const target = destination(event, ctx);
+      if (!target) { clearFeedback(); event.dataTransfer.dropEffect = 'none'; return; }
       // Cross-window drag data can be protected until drop, so validate it
       // there; same-window drags can already exclude self and descendants.
-      const valid = !moving && !activeDialog && canStart() && (!activeFolderDrag || allowed(activeFolderDrag, target, context(), { copy: event.altKey }));
-      highlighted = target.node;
-      if (valid && target.placement) target.node.dataset.manualDrop = `vertical-${target.placement.position}`;
-      else target.node.dataset.folderNodeDrop = valid ? 'allowed' : 'blocked';
+      const valid = !moving && !activeDialog && canStart() && (!activeFolderDrag || allowed(activeFolderDrag, target, ctx, { copy: event.altKey }));
+      if (valid && target.placement) showFeedback(target.node, 'data-manual-drop', `vertical-${target.placement.position}`);
+      else showFeedback(target.node, 'data-folder-node-drop', valid ? 'allowed' : 'blocked');
       event.dataTransfer.dropEffect = valid ? (event.altKey ? 'copy' : 'move') : 'none';
     }, true);
     document.addEventListener('dragleave', event => {
@@ -381,7 +419,7 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
       let payload;
       try { payload = JSON.parse(event.dataTransfer.getData(FOLDER_TYPE)); } catch { activeFolderDrag = null; return; }
       activeFolderDrag = null;
-      const target = destination(event), ctx = context();
+      const ctx = context(), target = destination(event, ctx);
       if (!target || typeof payload?.id !== 'string' ||
           !(payload.baseParentId === null || typeof payload.baseParentId === 'string') ||
           !allowed(payload, target, ctx, { copy: event.altKey })) return;

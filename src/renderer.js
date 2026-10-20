@@ -10252,7 +10252,9 @@ function selectedFeatureUI() {
         return view?.kind === 'folder' ? view.id : view?.kind === 'root' ? null : undefined;
       },
       folderId: state.currentView.kind === 'folder' ? state.currentView.id : null,
-      paneId: state.activePaneId, ids: [...state.selected] }),
+      // A getter: a drag asks for the context on every dragover, and a ⌘A
+      // selection can hold tens of thousands of ids.
+      paneId: state.activePaneId, get ids() { return [...state.selected]; } }),
     canStart: () => state.connected && confirmDiscardChanges(),
     refresh: () => refreshAllPanes({ reset: true, preserveScroll: true }),
     notify: toast,

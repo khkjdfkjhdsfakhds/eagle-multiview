@@ -38,6 +38,36 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-pla
     };
     await drop(document.querySelector('.folder-row[data-folder-node-id="same-one"]'), .1, {position:'before'});
     await drop(document.querySelector('.folder-row[data-folder-node-id="same-one"]'), .9, {position:'after'});
+    {
+      // Perf 14: hovering the same slot again writes nothing, and the space
+      // just below the last row is that row's after slot (found without
+      // measuring every row).
+      const source = document.querySelector('.folder-row[data-folder-node-id="mv-folder"]');
+      const dataTransfer = new DataTransfer();
+      source.dispatchEvent(new DragEvent('dragstart', {bubbles:true, cancelable:true, dataTransfer}));
+      const target = document.querySelector('.folder-row[data-folder-node-id="same-one"]');
+      const box = target.getBoundingClientRect();
+      const point = {clientX:box.left+box.width*.7, clientY:box.top+box.height*.1};
+      target.dispatchEvent(new DragEvent('dragover', {bubbles:true,cancelable:true,dataTransfer,...point}));
+      const writes = [];
+      const observer = new MutationObserver(list => writes.push(...list));
+      observer.observe(document.querySelector('#folderTree'), {attributes:true, subtree:true});
+      for (let i = 0; i < 5; i++) target.dispatchEvent(new DragEvent('dragover', {bubbles:true,cancelable:true,dataTransfer,...point}));
+      await wait(0);
+      observer.disconnect();
+      assert(target.dataset.manualDrop === 'vertical-before' && writes.length === 0, 'unchanged hover rewrote the drop line');
+      const tree = document.querySelector('#folderTree');
+      // A real pointer is always on screen: bring the last row into view.
+      document.querySelector('.sidebar').scrollTop = 1e6;
+      const last = [...tree.querySelectorAll('.folder-row[data-folder-node-id]')].at(-1);
+      const lastBox = last.getBoundingClientRect();
+      tree.dispatchEvent(new DragEvent('dragover', {bubbles:true,cancelable:true,dataTransfer,clientX:tree.getBoundingClientRect().left+4,clientY:lastBox.bottom+8}));
+      assert(last.dataset.manualDrop === 'vertical-after' && !target.dataset.manualDrop, 'blank space below the last row is not its after slot');
+      tree.dispatchEvent(new DragEvent('dragover', {bubbles:true,cancelable:true,dataTransfer,clientX:tree.getBoundingClientRect().left+4,clientY:lastBox.bottom+40}));
+      assert(!document.querySelector('[data-manual-drop]'), 'far below the last row still shows a slot');
+      source.dispatchEvent(new DragEvent('dragend', {bubbles:true, dataTransfer}));
+      document.querySelector('.sidebar').scrollTop = 0;
+    }
     document.querySelector('.folder-card[data-open-folder="eagle-folder"]').dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));
     await until(() => document.querySelector('[data-crumb-folder-id="eagle-folder"]'));
     let crumb = document.querySelector('[data-crumb-folder-id="eagle-folder"]');
