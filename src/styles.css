@@ -1643,6 +1643,12 @@ body.sidebar-hidden .sidebar, body.inspector-hidden .inspector { display: none; 
 }
 .asset-grid.grid .item-card { flex: none; }
 .asset-grid.grid .thumb-wrap { aspect-ratio: 1; }
+/* Virtual grid (perf item 13): only the cards near the viewport, placed by
+   the renderer from computed geometry. The browser's scroll anchoring would
+   fight the cards coming and going; the renderer anchors a relayout itself. */
+.asset-grid.virtual { position: relative; display: block; overflow-anchor: none; }
+.asset-grid.virtual::after { content: none; }
+.asset-grid.virtual .item-card { position: absolute; max-width: none; }
 .grid-section-heading {
   min-height: 24px;
   display: flex;

@@ -60,6 +60,17 @@ test('virtual grid: an appended page resumes from the last row and matches a fre
   sameLayout(virtual.justified(all, { ...options, width: 700 }, page), virtual.justified(all, { ...options, width: 700 }));
   const fall = virtual.waterfall(all.slice(0, 160), options);
   sameLayout(virtual.waterfall(all, options, fall), virtual.waterfall(all, options));
+  // A change in the middle (an item moved or its size changed) keeps the
+  // rows, or column heights, before it.
+  const changed = all.slice();
+  changed[517] = 3.3;
+  changed.splice(700, 1);
+  sameLayout(virtual.justified(changed, options, full, 517), virtual.justified(changed, options));
+  const fullFall = virtual.waterfall(all, options);
+  sameLayout(virtual.waterfall(changed, options, fullFall, 517), virtual.waterfall(changed, options));
+  sameLayout(virtual.justified(changed, options, full, 0), virtual.justified(changed, options));
+  // Other options never resume, and never borrow the old column heights.
+  sameLayout(virtual.waterfall(all, { ...options, width: 500 }, fullFall, 900), virtual.waterfall(all, { ...options, width: 500 }));
 });
 
 test('virtual grid: square cells and the visible range', () => {

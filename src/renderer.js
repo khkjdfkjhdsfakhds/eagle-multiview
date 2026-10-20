@@ -165,8 +165,28 @@ const waterfallResize = typeof ResizeObserver === 'function' ? new ResizeObserve
   for (const entry of entries) {
     const grid = entry.target.querySelector(':scope > .asset-grid.waterfall');
     if (grid && grid.clientWidth !== grid._waterfall?.width) layoutWaterfall(grid);
+    // A virtual grid lays out again for a new width, and paints more or
+    // fewer cards for a taller or shorter viewport (the scroller is observed).
+    const virtual = entry.target.querySelector('.asset-grid.virtual');
+    if (virtual?._virtual) {
+      if (virtualGridWidth(virtual) !== virtual._virtual.width) relayoutVirtualGrid(virtual);
+      else withActivePane(virtual._virtual.paneId, () => paintVirtualGrid(virtual));
+    }
   }
 }) : null;
+// Perf item 13: the asset grid keeps only the cards near the viewport in the
+// DOM, placed from geometry computed from the item sizes (src/virtual-grid.js),
+// as Eagle's InfiniteGrid recycles the cards far out of view.
+const virtualGridAPI = window.EagleMVVirtualGrid;
+const VIRTUAL_GRID_MODES = new Set(['justified', 'grid']);
+// Cards are kept this far beyond each edge of the viewport, at least one
+// viewport, so a fast scroll or a fling never shows an empty row.
+const VIRTUAL_GRID_BUFFER_MIN = 800;
+// Chromium cannot lay out a box much taller than 33.5M px. Past this the
+// scroll range is compressed onto it (see virtualViewTop).
+let virtualGridMaxHeight = 30000000;
+let virtualGridEnabled = false;
+try { virtualGridEnabled = localStorage.getItem('eaglemv.virtualGrid') === '1'; } catch {}
 try { cardDisplay = cardDisplayAPI.parse(localStorage.getItem(cardDisplayAPI.STORAGE_KEY)); } catch {}
 window.addEventListener('storage', event => {
   if (event.key === cardDisplayAPI.STORAGE_KEY) adoptCardDisplay(cardDisplayAPI.parse(event.newValue));
@@ -3954,6 +3974,12 @@ function renderGrid({ preserveScroll = true } = {}) {
   const listHeaderHTML = items.length && state.viewMode === 'list' ? listHeaderMarkup() : '';
   const gridPrefixHTML = folderSection + headingHTML + listHeaderHTML;
   const itemGrid = $('#itemGrid');
+  if (virtualGridEnabled && items.length && VIRTUAL_GRID_MODES.has(viewModeClass.trim())) {
+    renderVirtualGrid(itemGrid, items, { folderSection, headingHTML, listHeaderHTML, gridPrefixHTML, className: `asset-grid${viewModeClass} virtual`, preserveScroll, scrollTop, scroller });
+    if (updateSharedFooter) updateScrollUI();
+    scheduleVisibleItemWatch();
+    return;
+  }
   // Fast path for lazy-load pages: when the already-rendered cards are an
   // exact prefix of the new list and everything before the asset grid is
   // unchanged, append only the tail. This keeps a 3000-card grid from being
@@ -4053,7 +4079,271 @@ function scheduleWaterfallRelayout() {
   waterfallFrame = requestAnimationFrame(() => {
     waterfallFrame = 0;
     for (const grid of document.querySelectorAll('.asset-grid.waterfall')) layoutWaterfall(grid);
+    for (const grid of document.querySelectorAll('.asset-grid.virtual')) relayoutVirtualGrid(grid);
   });
+}
+
+// The frame (sub-folders, headings) is the same markup as the full rebuild;
+// the asset grid is an empty positioned box as tall as the computed layout,
+// holding the cards of the rows near the viewport (paintVirtualGrid).
+function renderVirtualGrid(itemGrid, items, { folderSection, headingHTML, listHeaderHTML, gridPrefixHTML, className, preserveScroll, scrollTop, scroller }) {
+  let grid = itemGrid.querySelector('.asset-grid');
+  const sameFrame = Boolean(grid?._virtual && itemGrid._gridPrefix === gridPrefixHTML && grid.className === className);
+  if (!sameFrame) {
+    itemGrid.innerHTML = `${folderSection}${headingHTML}${listHeaderHTML}<div class="${className}"></div>`;
+    itemGrid._gridPrefix = gridPrefixHTML;
+    grid = itemGrid.querySelector('.asset-grid');
+    grid._virtual = { cards: new Map(), items: [], ids: [], aspects: null, layout: null, compressed: false, width: 0, index: null, pinned: new Map(), start: 0, end: 0, shift: 0 };
+    for (const image of itemGrid.querySelectorAll('.folder-cover img')) {
+      if (image.complete) image.classList.add('loaded');
+      image.addEventListener('load', () => image.classList.add('loaded'), { once: true });
+    }
+    waterfallResize?.observe(itemGrid);
+    waterfallResize?.observe(scroller);
+  }
+  const virtual = grid._virtual;
+  virtual.paneId = paneRoot()?.dataset.paneId || state.activePaneId;
+  layoutVirtualGrid(grid, items);
+  let target = scrollTop;
+  if (!preserveScroll) {
+    const restoreTarget = paneRoot()?.dataset.paneId ? paneById(paneRoot().dataset.paneId)?.restoreScroll : state.restoreScroll;
+    target = restoreTarget ? restoreTarget.scrollTop : 0;
+  }
+  state.scrollTop = target;
+  scroller.scrollTop = target;
+  paintVirtualGrid(grid, { refresh: true });
+}
+
+function virtualGridWidth(grid) {
+  return grid.getBoundingClientRect().width;
+}
+
+function virtualGridMode(grid) {
+  for (const mode of VIRTUAL_GRID_MODES) if (grid.classList.contains(mode)) return mode;
+  return 'justified';
+}
+
+// The height a card adds around its thumbnail box (padding, border, the
+// fixed name and meta lines), or a list row's whole height, read from one
+// real card: it follows the 显示 switches and the touch / compact styles.
+function measureVirtualCard(grid, item, mode) {
+  const template = document.createElement('template');
+  template.innerHTML = itemCardMarkup(item, false);
+  const probe = template.content.firstElementChild;
+  for (const image of probe.querySelectorAll('img')) image.remove();
+  probe.style.cssText = 'position:absolute;visibility:hidden;left:0;top:0;width:200px';
+  grid.append(probe);
+  const height = probe.getBoundingClientRect().height;
+  const chrome = mode === 'list' ? height : height - probe.querySelector('.thumb-wrap').getBoundingClientRect().height;
+  probe.remove();
+  return chrome;
+}
+
+// Lays the items out again, resuming from the first card that changed since
+// the last layout (an appended page lays out only its own rows).
+function layoutVirtualGrid(grid, items = grid._virtual.items) {
+  const virtual = grid._virtual;
+  const count = items.length;
+  const ids = new Array(count);
+  const aspects = new Float64Array(count);
+  const previousIds = virtual.ids;
+  const previousAspects = virtual.aspects;
+  let from = count;
+  for (let index = 0; index < count; index += 1) {
+    const item = items[index];
+    ids[index] = item.id;
+    aspects[index] = Math.round(itemThumbnailAspect(item) * 10000) / 10000;
+    if (from === count && (previousIds[index] !== ids[index] || previousAspects?.[index] !== aspects[index])) from = index;
+  }
+  if (items !== virtual.items || from < count || count !== previousIds.length) virtual.index = null;
+  virtual.items = items;
+  virtual.ids = ids;
+  virtual.aspects = aspects;
+  const width = virtualGridWidth(grid);
+  virtual.width = width;
+  // A hidden pane has no width; the resize observer lays it out once shown.
+  if (!width || !count) {
+    virtual.layout = null;
+    grid.style.height = '0px';
+    return;
+  }
+  const mode = virtualGridMode(grid);
+  const thumb = currentThumbnailSize();
+  const chrome = measureVirtualCard(grid, items[0], mode);
+  const previous = virtual.layout;
+  virtual.layout = mode === 'grid' ? virtualGridAPI.grid(count, { width, thumb, chrome })
+    : virtualGridAPI.justified(aspects, { width, thumb, chrome }, previous, from);
+  const height = virtual.layout.contentHeight;
+  virtual.compressed = height > virtualGridMaxHeight;
+  grid.style.height = `${Math.min(height, virtualGridMaxHeight)}px`;
+}
+
+// How far the viewport's top edge is below the grid's, on screen.
+function virtualGridOffset(grid, scroller) {
+  return scroller.getBoundingClientRect().top + scroller.clientTop - grid.getBoundingClientRect().top;
+}
+
+// Layout pixels per scrolled pixel: 1, unless the layout is taller than a
+// box can be and the scroll range is compressed onto virtualGridMaxHeight
+// (the first and last rows still meet the ends of the range). The painted
+// cards keep their true distances.
+function virtualScrollRatio(virtual, scroller) {
+  if (!virtual.compressed || !virtual.layout) return 1;
+  const view = scroller.clientHeight;
+  return Math.max(1, (virtual.layout.contentHeight - view) / Math.max(1, virtualGridMaxHeight - view));
+}
+
+// Where the viewport's top edge is in layout coordinates, and back.
+function virtualViewTop(grid, scroller = grid.closest('.grid-scroller')) {
+  return virtualGridOffset(grid, scroller) * virtualScrollRatio(grid._virtual, scroller);
+}
+
+function setVirtualViewTop(grid, top, scroller = grid.closest('.grid-scroller')) {
+  scroller.scrollTop += top / virtualScrollRatio(grid._virtual, scroller) - virtualGridOffset(grid, scroller);
+}
+
+// Thumbnail size, card lines or pane width changed: lay out again and keep
+// the first visible card where it was on screen (the browser's scroll
+// anchoring did this for the flex grid).
+function relayoutVirtualGrid(grid) {
+  const virtual = grid._virtual;
+  if (!virtual || !grid.isConnected) return;
+  const scroller = grid.closest('.grid-scroller');
+  withActivePane(virtual.paneId, () => {
+    let anchor = null;
+    const items = virtual.items;
+    if (virtual.layout?.count) {
+      const viewTop = virtualViewTop(grid, scroller);
+      const [start] = virtualGridAPI.range(virtual.layout, viewTop, viewTop);
+      if (viewTop > 0 && start < virtual.layout.count) anchor = { id: virtual.ids[start], offset: virtual.layout.top[start] - viewTop };
+    }
+    virtual.layout = null;
+    virtual.ids = [];
+    layoutVirtualGrid(grid, items);
+    const index = anchor && virtual.layout ? virtualItemIndex(virtual, anchor.id) : undefined;
+    if (index !== undefined) setVirtualViewTop(grid, virtual.layout.top[index] - anchor.offset, scroller);
+    paintVirtualGrid(grid, { refresh: true });
+  });
+}
+
+function virtualItemIndex(virtual, id) {
+  if (!virtual.index) virtual.index = new Map(virtual.ids.map((value, index) => [value, index]));
+  return virtual.index.get(id);
+}
+
+// Keeps the cards of the rows within the buffer of the viewport in the grid:
+// cards still in range stay as they are (with their loaded <img>), cards out
+// of range leave, new ones are built in one go. refresh: the items or their
+// markup may have changed (renderGrid), so every card in range is compared
+// with its markup, as reconcileGridCards does for the full grid.
+function paintVirtualGrid(grid, { refresh = false } = {}) {
+  const virtual = grid._virtual;
+  if (!virtual || !grid.isConnected) return;
+  const { cards, layout, items } = virtual;
+  if (!layout) {
+    for (const card of cards.values()) card.remove();
+    cards.clear();
+    virtual.start = virtual.end = 0;
+    return;
+  }
+  const scroller = grid.closest('.grid-scroller');
+  const pixels = virtualGridOffset(grid, scroller);
+  const viewTop = pixels * virtualScrollRatio(virtual, scroller);
+  // Compressed range: a card sits at its layout top moved by the difference
+  // between the scroll position and the layout position of the viewport.
+  const shift = pixels - viewTop;
+  const height = scroller.clientHeight;
+  const buffer = Math.max(VIRTUAL_GRID_BUFFER_MIN, height);
+  const [start, end] = virtualGridAPI.range(layout, viewTop - buffer, viewTop + height + buffer);
+  const shifted = shift !== virtual.shift;
+  if (!refresh && !shifted && start === virtual.start && end === virtual.end) return;
+  virtual.start = start;
+  virtual.end = end;
+  virtual.shift = shift;
+  // Cards that stay out of range: the focused one (keyboard focus must not
+  // drop to the body) and pinned ones (a card being dragged or long-pressed).
+  const focused = grid.contains(document.activeElement) ? document.activeElement.closest('.item-card') : null;
+  const keep = new Set(virtual.pinned.keys());
+  if (focused?.dataset.id) keep.add(focused.dataset.id);
+  const next = new Map();
+  const fresh = [];
+  const want = (index, item) => {
+    const old = cards.get(item.id);
+    if (old && !refresh) { next.set(item.id, { card: old, index, moved: shifted }); return; }
+    const markup = itemCardMarkup(item, false);
+    if (old && old._markup === markup) { next.set(item.id, { card: old, index, moved: true }); return; }
+    fresh.push({ index, item, markup, old });
+  };
+  for (let index = start; index < end; index += 1) want(index, items[index]);
+  for (const id of keep) {
+    if (next.has(id) || fresh.some(entry => entry.item.id === id) || !cards.has(id)) continue;
+    const index = virtualItemIndex(virtual, id);
+    if (index !== undefined) want(index, items[index]);
+  }
+  if (fresh.length) {
+    const template = document.createElement('template');
+    template.innerHTML = fresh.map(entry => entry.markup).join('');
+    const built = [...template.content.children];
+    adoptCardMarkups(built, fresh.map(entry => entry.markup));
+    hydrateGridCards(built);
+    fresh.forEach((entry, k) => next.set(entry.item.id, { card: built[k], index: entry.index, moved: true, old: entry.old }));
+  }
+  for (const [id, card] of cards) {
+    const entry = next.get(id);
+    if (entry?.card === card) continue;
+    if (entry?.old === card) {
+      if (card === focused) entry.refocus = true;
+      if (virtual.pinned.has(id)) virtual.pinned.set(id, entry.card);
+      card.replaceWith(entry.card);
+    } else card.remove();
+  }
+  const ordered = [...next.values()].sort((a, b) => a.index - b.index);
+  let cursor = grid.firstElementChild;
+  for (const entry of ordered) {
+    const { card, index } = entry;
+    if (entry.moved || !card.isConnected) {
+      card.style.left = `${layout.left[index]}px`;
+      card.style.top = `${layout.top[index] + shift}px`;
+      card.style.width = `${layout.width[index]}px`;
+    }
+    if (card === cursor) { cursor = cursor.nextElementSibling; continue; }
+    if (card.isConnected && grid.moveBefore) {
+      try { grid.moveBefore(card, cursor); continue; } catch {}
+    }
+    grid.insertBefore(card, cursor);
+  }
+  cards.clear();
+  for (const [id, entry] of next) {
+    cards.set(id, entry.card);
+    if (refresh) entry.card.classList.toggle('selected', state.selected.has(id));
+    if (entry.refocus) entry.card.focus({ preventScroll: true });
+  }
+  // A pinned card whose item left the view goes with it.
+  for (const id of virtual.pinned.keys()) if (!cards.has(id)) virtual.pinned.delete(id);
+}
+
+// The card of an item the user moves to (arrow keys, preview, locate): in a
+// virtual grid it may not be in the DOM, so its row is scrolled into view
+// first ('nearest' like scrollIntoView, or 'center') and the window painted.
+// Null when the pane has no virtual grid or the item is not in it.
+function revealVirtualCard(paneId, id, { block = 'nearest' } = {}) {
+  const grid = paneQuery(paneId, '#itemGrid > .asset-grid.virtual');
+  const virtual = grid?._virtual;
+  if (!virtual?.layout) return null;
+  const index = virtualItemIndex(virtual, id);
+  if (index === undefined) return null;
+  const scroller = grid.closest('.grid-scroller');
+  const top = virtual.layout.top[index];
+  const bottom = top + virtual.layout.height[index];
+  const viewTop = virtualViewTop(grid, scroller);
+  const height = scroller.clientHeight;
+  // A compressed range lands only to within a scrolled pixel's worth.
+  const margin = virtualScrollRatio(virtual, scroller) - 1;
+  if (block === 'center') setVirtualViewTop(grid, (top + bottom - height) / 2, scroller);
+  else if (top < viewTop) setVirtualViewTop(grid, top - margin, scroller);
+  else if (bottom > viewTop + height) setVirtualViewTop(grid, bottom - height + margin, scroller);
+  withActivePane(virtual.paneId, () => paintVirtualGrid(grid));
+  return virtual.cards.get(id) || null;
 }
 
 
@@ -11863,6 +12153,10 @@ function bindPaneEvents(paneId) {
     const pane = paneById(paneId);
     if (!pane) return;
     pane.scrollTop = element.scrollTop;
+    // Synchronously, not in a frame callback: the rows scrolled into the
+    // buffer are there before the next paint.
+    const virtualGrid = element.querySelector('#itemGrid > .asset-grid.virtual');
+    if (virtualGrid) withActivePane(paneId, () => paintVirtualGrid(virtualGrid));
     if (state.activePaneId === paneId) updateScrollUI();
     if (pane.sort==='manual' && pane.items.length>(pane.manualRenderLimit || SORT_FETCH_CAP) && element.scrollTop+element.clientHeight>element.scrollHeight-500) {
       pane.manualRenderLimit=(pane.manualRenderLimit || SORT_FETCH_CAP)+state.pageSize;

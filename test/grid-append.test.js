@@ -35,9 +35,11 @@ test('renderGrid appends lazy-load pages instead of rebuilding the whole grid', 
   assert.ok(body.includes('_gridPrefix === gridPrefixHTML'));
   assert.ok(body.includes("insertAdjacentHTML('beforeend'"));
   assert.ok(body.includes('preserveScroll && grid'));
-  // Both paths hydrate through the shared helper.
+  // Both paths hydrate through the shared helper, and so does the virtual
+  // grid's paint (defined in between) for the cards it builds.
   assert.ok(rendererSource.includes('function hydrateGridCards'));
-  assert.equal(body.match(/hydrateGridCards\(/g).length, 2);
+  assert.equal(body.match(/hydrateGridCards\(/g).length, 3);
+  assert.ok(body.slice(body.indexOf('function paintVirtualGrid')).includes('hydrateGridCards(built)'));
 });
 
 test('off-screen thumbnails skip layout and paint via content-visibility', () => {

@@ -85,15 +85,25 @@
 
   const sameOptions = (a, b) => Boolean(a && b) && a.width === b.width && a.thumb === b.thumb && a.chrome === b.chrome && a.gap === b.gap;
 
+  // The last row of `previous` that starts at or before card `from`.
+  function rowAtOrBefore(previous, from) {
+    let low = 0;
+    let high = previous.rowStart.length - 1;
+    while (low < high) { const mid = (low + high + 1) >> 1; if (previous.rowStart[mid] <= from) low = mid; else high = mid - 1; }
+    return low;
+  }
+
   // aspects: thumbnail aspect per card (width / height, as --item-aspect).
-  // previous: an earlier layout of the same options whose cards are a prefix
-  // of these; rows before its last one cannot change (each broke because its
-  // next card did not fit) and are kept, the last one is laid out again.
-  function justified(aspects, { width, thumb, chrome, gap = GAP }, previous = null) {
+  // previous: an earlier layout of the same options whose first `from` cards
+  // (all of them by default) are the same as these. A row broke where its
+  // next card did not fit, so the rows that end before the last unchanged
+  // card are kept; the one holding that card may take the changed ones (and
+  // the last row the appended ones), and is laid out again with the rest.
+  function justified(aspects, { width, thumb, chrome, gap = GAP }, previous = null, from = Infinity) {
     const count = aspects.length;
     const options = { width, thumb, chrome, gap };
-    const resume = previous?.kind === 'justified' && sameOptions(previous.options, options) && previous.count <= count && previous.rowStart.length
-      ? previous.rowStart.length - 1
+    const resume = previous?.kind === 'justified' && sameOptions(previous.options, options) && previous.rowStart.length
+      ? rowAtOrBefore(previous, Math.min(from, previous.count, count) - 1)
       : 0;
     const startIndex = resume ? previous.rowStart[resume] : 0;
     const out = allocate(count, previous, startIndex);
@@ -176,19 +186,27 @@
     });
   }
 
-  // previous: as for justified; 瀑布流 continues from the column heights the
-  // earlier cards left, so they never move (layoutWaterfall's append).
-  function waterfallLayout(aspects, { width, thumb, chrome, gap = GAP }, previous = null) {
+  // previous / from: as for justified; 瀑布流 continues from the column
+  // heights the unchanged cards left, so they never move (layoutWaterfall's
+  // append).
+  function waterfallLayout(aspects, { width, thumb, chrome, gap = GAP }, previous = null, from = Infinity) {
     const count = aspects.length;
     const options = { width, thumb, chrome, gap };
     const columns = waterfall.columnsFor(width, thumb, gap);
-    const resume = previous?.kind === 'waterfall' && sameOptions(previous.options, options) && previous.count <= count;
-    const keep = resume ? previous.count : 0;
+    const resume = previous?.kind === 'waterfall' && sameOptions(previous.options, options);
+    const keep = resume ? Math.min(from, previous.count, count) : 0;
     const out = allocate(count, previous, keep);
-    const heights = resume ? previous.heights.slice() : new Array(columns.count).fill(0);
-    const rowStart = resume ? previous.rowStart.slice() : [];
-    const rowTop = resume ? previous.rowTop.slice() : [];
-    const rowBottom = resume ? previous.rowBottom.slice() : [];
+    let heights = new Array(columns.count).fill(0);
+    if (resume && keep === previous.count) heights = previous.heights.slice();
+    else {
+      for (let index = 0; index < keep; index += 1) {
+        const column = Math.round(previous.left[index] / (columns.width + gap));
+        heights[column] = Math.max(heights[column], previous.top[index] + Math.round(previous.height[index]) + gap);
+      }
+    }
+    const rowStart = resume ? previous.rowStart.slice(0, keep) : [];
+    const rowTop = resume ? previous.rowTop.slice(0, keep) : [];
+    const rowBottom = resume ? previous.rowBottom.slice(0, keep) : [];
     let lowest = rowBottom.length ? rowBottom.at(-1) : 0;
     const exact = [];
     const sizes = [];
