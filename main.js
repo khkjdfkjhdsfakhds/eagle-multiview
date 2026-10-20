@@ -44,6 +44,7 @@ const { createMetadataWorkerReader } = require('./lib/metadata-worker');
 const { readStealthMetadata } = require('./lib/stealth-metadata-reader');
 const { MetadataSearchIndex } = require('./lib/metadata-search-index');
 const { mimeForPath } = require('./lib/media-mime');
+const { clientLibrary, clientFolder } = require('./lib/client-library');
 const { findPreviewImagePath } = require('./lib/preview-image');
 const { DuplicateIndex, findDuplicateImports, mapWithConcurrency, pairImportedIdsWithFolders } = require('./lib/duplicate-service');
 const { createErrorLog } = require('./lib/error-log');
@@ -87,7 +88,13 @@ const metadataSearchIndex = new MetadataSearchIndex({
   client,
   concurrency: 4
 });
-const hub = new DataHub(client, { metadataSearchIndex });
+// Eagle runs on this machine (the client always talks to 127.0.0.1), so the
+// hub may stat its library and Settings files instead of rereading library
+// info on every poll. Eagle keeps Settings in its own userData folder.
+const hub = new DataHub(client, {
+  metadataSearchIndex,
+  libraryProbe: { settingsPath: path.join(app.getPath('appData'), 'Eagle', 'Settings') }
+});
 const tagTally = new TagTally(client);
 let tagTallyTimer = null;
 const windowRouter = createWindowRouter({
@@ -814,6 +821,23 @@ function findFolder(nodes, id) {
   return null;
 }
 
+// Eagle answers listRecent with its own folder objects, whole subtrees
+// included (about 1.3 MB here), and every window asks again after each library
+// change. Windows reacting to one snapshot share one read, and get the
+// folders without subtrees: each takes them from its own tree.
+const RECENT_FOLDERS_SHARE_MS = 2000;
+let recentFoldersRead = null;
+function readRecentFolders() {
+  const key = `${hub.library?.path || ''}\n${hub.snapshotRevision}`;
+  const pending = recentFoldersRead;
+  if (pending?.key === key && Date.now() - pending.sentAt < RECENT_FOLDERS_SHARE_MS) return pending.promise;
+  const read = { key, sentAt: Date.now(), promise: null };
+  read.promise = client.listRecentFolders().then(folders => (Array.isArray(folders) ? folders : []).map(folder => clientFolder(folder, { children: false })));
+  read.promise.catch(() => { if (recentFoldersRead === read) recentFoldersRead = null; });
+  recentFoldersRead = read;
+  return read.promise;
+}
+
 function broadcast(channel, payload) {
   for (const window of windows) {
     if (!window.isDestroyed()) window.webContents.send(channel, payload);
@@ -989,7 +1013,9 @@ async function alignCreatedLocalOrder(libraryPath, parent, id, siblings, kind = 
   throw new Error('其他窗口同时调整了顺序，请刷新后核对');
 }
 
-hub.on('status', payload => broadcast('hub:status', payload));
+// Clients read only the connection state from a status; the library reaches
+// them through connect and library-changed.
+hub.on('status', ({ library: _library, ...payload }) => broadcast('hub:status', payload));
 hub.on('library-changed', payload => {
   // Only a library switch rereads every item; other changes refresh the
   // duplicate index incrementally (E-04).
@@ -1006,7 +1032,7 @@ hub.on('library-changed', payload => {
     metadataCache.clear();
     hydrateSupplementalItems(payload.library?.path, { notify: true }).catch(error => console.error('Unable to hydrate supplemental items:', error));
   }
-  broadcast('hub:library-changed', payload);
+  broadcast('hub:library-changed', { ...payload, library: clientLibrary(payload.library) });
 });
 hub.on('items-changed', payload => {
   // Keep the duplicate index coherent with files added directly in Eagle,
@@ -2361,7 +2387,7 @@ function setupIPC() {
     const result = await hub.connect();
     await hydrateSupplementalItems(result.library?.path);
     duplicateIndex.warm(result.library?.path).catch(() => {});
-    return result;
+    return result && { ...result, library: clientLibrary(result.library) };
   });
   handleRPC('hub:identity', event => event.sender.id);
   handleRPC('library:history', async () => {
@@ -2375,7 +2401,7 @@ function setupIPC() {
   handleRPC('library:switch', async (_event, payload = {}) => {
     const libraryPath = EagleClient.normalizeLibraryPath(payload.libraryPath);
     if (!libraryPath) throw new Error('缺少资源库路径');
-    if (EagleClient.normalizeLibraryPath(hub.library?.path) === libraryPath) return { switched: false, library: hub.library };
+    if (EagleClient.normalizeLibraryPath(hub.library?.path) === libraryPath) return { switched: false, library: clientLibrary(hub.library) };
     hub.beginLibrarySwitch();
     try {
       await client.switchLibrary(libraryPath);
@@ -2386,7 +2412,7 @@ function setupIPC() {
       // listener broadcasts to every window and uses to refresh caches and
       // supplemental items — the same flow as an Eagle-side switch.
       const result = await hub.connect();
-      return { switched: true, library: result.library };
+      return { switched: true, library: clientLibrary(result.library) };
     } finally {
       hub.endLibrarySwitch();
     }
@@ -2409,7 +2435,7 @@ function setupIPC() {
     return client.selectionSummary(list);
   });
   handleRPC('hub:locate-item', (_event, { query, id } = {}) => hub.locateItem(query || {}, id));
-  handleRPC('hub:recent-folders', () => client.listRecentFolders());
+  handleRPC('hub:recent-folders', () => readRecentFolders());
   handleRPC('hub:trash-items', async (_event, { libraryPath, ...query }) => {
     try {
       const filtered = filterTrashItems(await readTrashItems(libraryPath), query);

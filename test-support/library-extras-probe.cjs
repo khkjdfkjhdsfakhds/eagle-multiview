@@ -45,6 +45,9 @@ async function run() {
     await __extrasTagDataChanged({ libraryPath: state.library.path, reason: 'tag-color', colors: { blue: '#0000ff' } });
     out.colorsFromBroadcast = JSON.stringify(state.tagColors);
     out.readsForColorBroadcast = (__extras.colorReads - colorReads) + (__extras.pinReads - pinReads);
+    // Recent folders come from this window's tree when it has them.
+    out.recentFromTree = state.recentFolders[0] === findFolder(state.library.folders, 'eagle-folder');
+    out.recentIds = state.recentFolders.map(folder => folder.id);
     return out;
   })()`);
   console.log(`EAGLEMV_LIBRARY_EXTRAS ${JSON.stringify(result)}`);

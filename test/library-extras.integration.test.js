@@ -19,4 +19,6 @@ test('reloading library extras keeps orders ready, survives a failed read, and i
   assert.equal(result.readsForFourRequests, 2, 'requests during a load fold into one more read');
   assert.equal(result.colorsFromBroadcast, '{"blue":"#0000ff"}');
   assert.equal(result.readsForColorBroadcast, 0, 'a colour broadcast applies its own table');
+  assert.equal(result.recentFromTree, true, 'recent folder cards use the window tree objects');
+  assert.deepEqual(result.recentIds, ['eagle-folder', 'gone-folder']);
 });

@@ -13909,7 +13909,12 @@ async function readLibraryExtras(libraryPath) {
   state.availableTags = kept(tags, state.availableTags, []);
   state.tagGroups = orderTagGroups(kept(tagGroups, state.tagGroups, []), libraryPath);
   state.starredTags = Array.isArray(starredTags) ? starredTags : kept(null, state.starredTags, []);
-  state.recentFolders = kept(recentFolders, state.recentFolders, []);
+  // The host sends Eagle's recent folders without their subtrees; the cards
+  // use this window's own tree objects.
+  const recent = Array.isArray(recentFolders)
+    ? recentFolders.filter(folder => folder?.id).map(folder => findFolder(state.library?.folders, folder.id) || folder)
+    : null;
+  state.recentFolders = kept(recent, state.recentFolders, []);
   state.tagColors = kept(tagColors, state.tagColors, {});
   renderTagSuggestions();
   renderTagColors();

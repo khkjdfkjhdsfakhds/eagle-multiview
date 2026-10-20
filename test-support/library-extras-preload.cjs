@@ -14,3 +14,9 @@ window.eagleMV.getManualOrders = async () => {
   return {};
 };
 window.__extrasRelease = () => { for (const resolve of window.__extras.ordersWaiters.splice(0)) resolve(); };
+// The host sends recent folders without subtrees; one is unknown to the tree.
+window.eagleMV.getRecentFolders = async () => [
+  { id: 'eagle-folder', name: 'Eagle 文件夹', children: [] },
+  { id: 'gone-folder', name: '树里没有', children: [] },
+  { name: '无 id' }
+];
