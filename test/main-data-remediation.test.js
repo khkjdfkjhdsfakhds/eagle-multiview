@@ -127,9 +127,9 @@ test('DA-13: late hydration cannot replace a newer library supplemental snapshot
 
 async function duplicateFixture(t, { cachedDeleted = false } = {}) {
   const root = await fixture(t), main = loadMain(path.join(root, 'user-data'));
-  const libraryPath = path.join(root, 'synthetic-store'), dir = path.join(libraryPath, 'images', 'I.info'), input = path.join(root, 'input.txt');
-  await fs.mkdir(dir, { recursive: true }); await fs.writeFile(input, 'same'); await fs.writeFile(path.join(dir, 'item.txt'), 'same');
-  await fs.writeFile(path.join(dir, 'metadata.json'), JSON.stringify({ id: 'I', name: 'item', ext: 'txt', size: 4, isDeleted: cachedDeleted }));
+  const libraryPath = path.join(root, 'synthetic-store'), dir = path.join(libraryPath, 'images', 'I.info'), input = path.join(root, 'input.png');
+  await fs.mkdir(dir, { recursive: true }); await fs.writeFile(input, 'same'); await fs.writeFile(path.join(dir, 'item.png'), 'same');
+  await fs.writeFile(path.join(dir, 'metadata.json'), JSON.stringify({ id: 'I', name: 'item', ext: 'png', size: 4, isDeleted: cachedDeleted }));
   main.hub.library = { path: libraryPath, folders: [] };
   main.client.libraryInfo = async () => main.hub.library;
   const imports = [];
