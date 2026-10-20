@@ -376,8 +376,11 @@ test('S-09: moving within the same subtree or without any marker writes nothing'
 test('S-09: the renderer follows moved folders before replacing the tree', () => {
   const start = renderer.indexOf('async function applyLibraryChange(payload)');
   const body = renderer.slice(start, renderer.indexOf('recordAppliedLibrarySnapshot(payload);', start));
-  assert.match(body, /sortMemory\.followMovedFolders\(payload\.library\.path, state\.library\.folders, payload\.library\.folders\);\s*\}\s*state\.library = payload\.library;/);
+  assert.match(body, /sortMemory\.followMovedFolders\(library\.path, state\.library\.folders, library\.folders\);\s*\}\s*state\.library = library;/);
   assert.match(body, /if \(!pathChanged &&/);
+  // A drop shown before Eagle confirms it (perf 14) follows its folders then.
+  const show = renderer.slice(renderer.indexOf('const folderMoveView = {'), renderer.indexOf('settle(entry)'));
+  assert.ok(show.includes('sortMemory.followMovedFolders(state.library.path, before, next);'));
 });
 
 test('copying a folder carries the remembered sorts through this window\'s own store', () => {

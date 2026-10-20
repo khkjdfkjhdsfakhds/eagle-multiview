@@ -35,6 +35,12 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-pla
       assert(JSON.stringify(payload.targetSiblingIds)==='["same-one"]', 'missing sibling conflict snapshot');
       await wait(100);
       assert(!document.querySelector('[data-manual-drop]'), 'insertion line stuck');
+      // Shown at once in the slot (perf 14); the fixture's next snapshot,
+      // where nothing moved, puts it back.
+      const shown = [...document.querySelectorAll('.folder-node > .folder-row[data-folder-node-id="eagle-folder"] + .folder-children > .folder-node > .folder-row')].map(row => row.dataset.folderNodeId);
+      assert(JSON.stringify(shown) === JSON.stringify(expected.position === 'before' ? ['mv-folder', 'same-one'] : ['same-one', 'mv-folder']), 'placement is not shown at once: ' + shown);
+      window.__featureEmit(window.__featureState.libraryPath);
+      await until(() => document.querySelector('#folderTree > .folder-node > .folder-row[data-folder-node-id="mv-folder"]'));
     };
     await drop(document.querySelector('.folder-row[data-folder-node-id="same-one"]'), .1, {position:'before'});
     await drop(document.querySelector('.folder-row[data-folder-node-id="same-one"]'), .9, {position:'after'});

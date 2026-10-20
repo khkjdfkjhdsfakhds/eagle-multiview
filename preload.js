@@ -75,6 +75,7 @@ contextBridge.exposeInMainWorld('eagleMV', {
   mutateFolder: data => ipcRenderer.invoke('folder:mutate', data),
   updateFolderProperties: data => ipcRenderer.invoke('folder:update-properties', data),
   moveFolder: data => ipcRenderer.invoke('folder:move', data),
+  moveFolders: data => ipcRenderer.invoke('folder:move-batch', data),
   removeFolder: data => ipcRenderer.invoke('folder:remove', data),
   restoreRemovedFolder: data => ipcRenderer.invoke('folder:restore-removed', data),
   copyFolder: data => ipcRenderer.invoke('folder:copy', data),

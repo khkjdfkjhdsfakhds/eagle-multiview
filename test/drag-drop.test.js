@@ -267,10 +267,10 @@ test('folder drags advertise copy for Option and move otherwise on every drop ta
   assert.ok(source.includes("event.dataTransfer.dropEffect = valid ? (event.altKey ? 'copy' : 'move') : 'none';"),
     'dragover advertises copy with Option and move otherwise');
   assert.ok(source.includes("const copy = event.altKey;"), 'drop reads the Option modifier');
-  assert.ok(source.includes("? copyFolder(payload.id, target.parentId, ctx, target.placement)"),
+  assert.ok(source.includes("copyFolder(payload.id, target.parentId, ctx, target.placement)"),
     'Option drop copies the folder subtree (after confirmation) at the drop position');
-  assert.ok(source.includes(": moveFolder(payload.id, target.parentId, { ...ctx, sourceId: payload.id,"),
-    'plain drop moves the folder');
+  assert.ok(source.includes("setTimeout(() => dropFolders(payload, target, ctx), 0);"),
+    'plain drop moves the folder (or the selected folders)');
   assert.ok(source.includes("const parentId = ctx.paneDestination?.(pane.dataset.paneId);"),
     'content-area drops resolve the destination from the pane they land on');
 });

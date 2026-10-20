@@ -594,6 +594,9 @@ const LIBRARY_MISSING_CONFIRM_TIMEOUT_MS = 1800;
 let librarySyncTimer = null;
 let librarySyncRunning = false;
 let pendingLibraryChange = null;
+// Folder moves shown before Eagle confirms them (folderMoveView).
+const pendingFolderMoves = [];
+let folderMoveBase = null;
 let lastAppliedLibraryRevision = -1;
 let libraryHubInstance = null;
 let newestLibraryRevision = -1;
@@ -4870,8 +4873,14 @@ function folderTreeRowHTML(folder, expanded) {
 }
 
 function orderedTreeFolders(folders, parentId) {
-  const view = parentId ? { kind: 'folder', id: parentId } : { kind: 'root' };
-  return window.EagleMVManualOrder.sort(folders || [], manualOrder(view, 'folders'));
+  return window.EagleMVManualOrder.sort(folders || [], treeFolderOrder(parentId));
+}
+
+// The MultiView order of a parent's folders. A pending move's parents show
+// Eagle's own order: the host resets their MultiView order once it lands.
+function treeFolderOrder(parentId) {
+  if (pendingFolderMoves.some(entry => entry.parents.has(parentId || null))) return null;
+  return manualOrder(parentId ? { kind: 'folder', id: parentId } : { kind: 'root' }, 'folders');
 }
 
 // An open branch says how many rows it holds, so it keeps its exact height
@@ -5035,6 +5044,127 @@ function renderFolderBranch(id) {
   reconcileFolderTreeNode(row.parentElement, folder);
 }
 
+// The tree after a folder move, as Eagle shows it once a drop lands: the
+// folders leave their parents and join parentId, appended in the order given
+// (moveFoldersToFolder) or placed together next to anchorId in the order the
+// sidebar showed, targetSiblingIds (moveFoldersAsSibling). Without an anchor a
+// folder already in parentId stays where it is, as Eagle's API leaves it.
+// Arrays along the changed paths are new; null when the move no longer fits.
+function movedFolderTree(folders, { ids, parentId, anchorId = null, targetSiblingIds = null, position = null }) {
+  if (!Array.isArray(folders) || !ids?.length) return null;
+  const moving = new Set(ids);
+  const parentOf = id => findFolderPath(folders, id).at(-2)?.id ?? null;
+  const sources = ids.map(id => findFolder(folders, id));
+  if (sources.some(folder => !folder) || (parentId !== null && !findFolder(folders, parentId))) return null;
+  for (const folder of findFolderPath(folders, parentId)) if (moving.has(folder.id)) return null;
+  for (const id of ids) if (findFolderPath(folders, id).slice(0, -1).some(folder => moving.has(folder.id))) return null;
+  const childrenOf = id => (id === null ? folders : findFolder(folders, id).children || []);
+  const leaving = ids.filter(id => anchorId !== null || parentOf(id) !== parentId);
+  if (!leaving.length) return null;
+  const next = new Map();
+  for (const id of leaving) {
+    const from = parentOf(id);
+    next.set(from, (next.get(from) || childrenOf(from)).filter(folder => folder.id !== id));
+  }
+  const target = next.get(parentId) || childrenOf(parentId);
+  if (anchorId === null) next.set(parentId, [...target, ...leaving.map(id => findFolder(folders, id))]);
+  else {
+    const byId = new Map([...childrenOf(parentId), ...sources].map(folder => [folder.id, folder]));
+    const order = (targetSiblingIds || []).filter(id => !moving.has(id));
+    const at = order.indexOf(anchorId);
+    if (at < 0 || order.length !== target.length || order.some(id => !byId.has(id))) return null;
+    order.splice(at + (position === 'after' ? 1 : 0), 0, ...ids);
+    next.set(parentId, order.map(id => byId.get(id)));
+  }
+  const copied = new Set();
+  for (const id of next.keys()) if (id !== null) for (const folder of findFolderPath(folders, id)) copied.add(folder.id);
+  const rebuild = list => list.map(folder => (copied.has(folder.id)
+    ? { ...folder, children: rebuild(next.get(folder.id) || folder.children || []) } : folder));
+  return rebuild(next.get(null) || folders);
+}
+
+function folderMoveLanded(folders, { ids, parentId, anchorId = null, targetSiblingIds = null, position = null }) {
+  if (!ids.every(id => findFolder(folders, id) && (findFolderPath(folders, id).at(-2)?.id ?? null) === parentId)) return false;
+  if (anchorId === null) return true;
+  const order = (targetSiblingIds || []).filter(id => !ids.includes(id));
+  order.splice(order.indexOf(anchorId) + (position === 'after' ? 1 : 0), 0, ...ids);
+  const children = parentId === null ? folders : findFolder(folders, parentId)?.children || [];
+  return JSON.stringify(children.map(folder => folder.id)) === JSON.stringify(order);
+}
+
+// Folder moves sent to Eagle but not yet in a received snapshot. Eagle moves
+// folders in memory on release, so the tree shows a drop at once; a snapshot
+// arriving meanwhile is shown with the pending moves on top, a confirmed move
+// stays until a snapshot carries it, and a failed one is put back.
+// (pendingFolderMoves and folderMoveBase are declared with the sync state.)
+
+function withPendingFolderMoves(folders) {
+  return pendingFolderMoves.reduce((tree, entry) => movedFolderTree(tree, entry.move) || tree, folders);
+}
+
+function showFolderTree(folders) {
+  if (!state.library || state.library.folders === folders) return;
+  state.library = { ...state.library, folders };
+  reconcileLibraryChangePanes();
+  renderReconciledLibraryPanes();
+  refreshPanesForFolderTree();
+}
+
+// Items of a view that takes in subfolders follow the tree it is shown with.
+// Only panes whose item query changed with the tree (and smart folders, which
+// Eagle evaluates) reload; the rest keep their items.
+function refreshPanesForFolderTree() {
+  for (const pane of state.panes) {
+    if (pane.currentView.kind === 'smart' || (pane.itemQueryKey && JSON.stringify(paneItemQuery(pane)) !== pane.itemQueryKey)) {
+      refresh({ reset: true, preserveScroll: true, paneId: pane.id, quiet: true });
+    }
+  }
+}
+
+const folderMoveView = {
+  show(move) {
+    const before = state.library?.folders;
+    const next = before && movedFolderTree(before, move);
+    if (!next) return null;
+    if (!pendingFolderMoves.length) folderMoveBase = before;
+    const parents = new Set([move.parentId]);
+    for (const id of move.ids) parents.add(findFolderPath(before, id).at(-2)?.id ?? null);
+    const entry = { move, parents, confirmed: false };
+    pendingFolderMoves.push(entry);
+    sortMemory.followMovedFolders(state.library.path, before, next);
+    // Eagle's moveFoldersToFolder opens the folder the others went into.
+    if (move.anchorId === null && move.parentId) state.expandedFolders.add(move.parentId);
+    showFolderTree(next);
+    return entry;
+  },
+  settle(entry) {
+    if (!entry) return;
+    entry.confirmed = true;
+    if (folderMoveBase && folderMoveLanded(folderMoveBase, entry.move)) this.drop(entry);
+  },
+  revert(entry) {
+    if (entry) this.drop(entry);
+  },
+  drop(entry) {
+    const index = pendingFolderMoves.indexOf(entry);
+    if (index < 0) return;
+    pendingFolderMoves.splice(index, 1);
+    const base = folderMoveBase;
+    if (!pendingFolderMoves.length) folderMoveBase = null;
+    if (base && state.library?.path) showFolderTree(withPendingFolderMoves(base));
+  },
+  // A received tree: moves it carries (and every confirmed one) are done.
+  received(folders) {
+    if (!pendingFolderMoves.length) return folders;
+    for (const entry of [...pendingFolderMoves]) {
+      if (entry.confirmed || folderMoveLanded(folders, entry.move)) pendingFolderMoves.splice(pendingFolderMoves.indexOf(entry), 1);
+    }
+    folderMoveBase = pendingFolderMoves.length ? folders : null;
+    return withPendingFolderMoves(folders);
+  },
+  clear() { pendingFolderMoves.length = 0; folderMoveBase = null; }
+};
+
 function handleFolderTargetDragOver(event, targetElement) {
   const dropKind = classifyDrop(event.dataTransfer, activeDraggedItemIds());
   if (dropKind === 'unsupported') return false;
@@ -5153,6 +5283,7 @@ async function refresh({ reset = true, preserveScroll = true, paneId = state.act
   const restoreCount = Math.max(state.pageSize, reset && preserveScroll ? pane.items.length : 0, minimumCount);
   const libraryPath = state.library?.path;
   const query = paneItemQuery(pane, currentView);
+  pane.itemQueryKey = JSON.stringify(query);
   try {
     const page = currentView.kind === 'tags'
       ? { data: [], total: 0, nextOffset: 0, hasMore: false }
@@ -10246,7 +10377,9 @@ function selectedFeatureUI() {
   selectedFeatureController ||= window.createSelectedFeatureUI({
     api: window.eagleMV,
     context: () => ({ libraryPath: state.library?.path, folders: state.library?.folders || [],
-      folderOrder: (parentId, folders) => window.EagleMVManualOrder.sort(folders || [], manualOrder(parentId ? { kind: 'folder', id: parentId } : { kind: 'root' }, 'folders')),
+      folderOrder: (parentId, folders) => window.EagleMVManualOrder.sort(folders || [], treeFolderOrder(parentId)),
+      // The sidebar's selected folders: Eagle drags them all when one is dragged.
+      folderSelection: viewFolderSelection() || (state.currentView.kind === 'folder' ? [state.currentView.id] : []),
       paneDestination: paneId => {
         const view = paneById(paneId)?.currentView;
         return view?.kind === 'folder' ? view.id : view?.kind === 'root' ? null : undefined;
@@ -10256,7 +10389,9 @@ function selectedFeatureUI() {
       // selection can hold tens of thousands of ids.
       paneId: state.activePaneId, get ids() { return [...state.selected]; } }),
     canStart: () => state.connected && confirmDiscardChanges(),
-    refresh: () => refreshAllPanes({ reset: true, preserveScroll: true }),
+    // After a folder move the move's own snapshot reloads what it affects.
+    refresh: ({ afterFolderMove = false } = {}) => (afterFolderMove ? undefined : refreshAllPanes({ reset: true, preserveScroll: true })),
+    folderMoves: folderMoveView,
     notify: toast,
     // This window's own store: its cached parse sees the copies at once.
     cloneSortMemory: (libraryPath, folderMap) => sortMemory.cloneFolders(libraryPath, folderMap)
@@ -14171,6 +14306,9 @@ function bindHubEvents() {
     // every pane here rebuilds both grids behind the editor and makes an
     // unrelated pane visibly flash after each autosave.
     if (payload?.reason === 'text-saved') return;
+    // A folder move's own snapshot (library-changed) reloads the panes whose
+    // items depend on the tree.
+    if (payload?.reason === 'folder-move') return;
     categoryStatsRevision += 1;
     categoryStatsCache.clear();
     // New thumbnails for named items change only their images (any metadata
@@ -14193,18 +14331,26 @@ function scheduleLibraryChange(payload) {
     if (comparison < 0) return;
     if (comparison === 0 && (librarySnapshotRevision(payload) !== null || librarySnapshotModificationTime(payload) !== null)) return;
   }
+  // A folder-move snapshot that replaces one of another kind still owes that
+  // one's full refresh.
+  if (payload.reason === 'folder-move' && pendingLibraryChange && (pendingLibraryChange.reason !== 'folder-move' || pendingLibraryChange.fullRefresh)) {
+    payload = { ...payload, fullRefresh: true };
+  }
   pendingLibraryChange = payload;
   const revision = librarySnapshotRevision(payload);
   if (revision !== null) newestLibraryRevision = Math.max(newestLibraryRevision, revision);
   if (librarySyncRunning) return;
   clearTimeout(librarySyncTimer);
+  // This window's own folder move is shown at once, without the debounce
+  // that gathers bursts of outside changes.
+  const ownFolderMove = payload.reason === 'folder-move' && payload.origin != null && payload.origin === state.windowId;
   librarySyncTimer = setTimeout(() => {
     librarySyncTimer = null;
     drainLibraryChanges().catch(error => {
       setSyncStatus('同步失败，请重试');
       toast(`无法同步 Eagle：${error.message}`, 4000);
     });
-  }, LIBRARY_SYNC_DEBOUNCE_MS);
+  }, ownFolderMove ? 0 : LIBRARY_SYNC_DEBOUNCE_MS);
 }
 
 async function drainLibraryChanges() {
@@ -14376,10 +14522,16 @@ async function applyLibraryChange(payload) {
   }
   // Before the tree is replaced: a folder that left a 包含子文件夹 subtree
   // keeps the sort it showed (S-09).
-  if (!pathChanged && state.library?.folders && Array.isArray(payload.library.folders)) {
-    sortMemory.followMovedFolders(payload.library.path, state.library.folders, payload.library.folders);
+  let library = payload.library;
+  if (pathChanged) folderMoveView.clear();
+  else if (Array.isArray(library.folders)) {
+    const folders = folderMoveView.received(library.folders);
+    if (folders !== library.folders) library = { ...library, folders };
   }
-  state.library = payload.library;
+  if (!pathChanged && state.library?.folders && Array.isArray(library.folders)) {
+    sortMemory.followMovedFolders(library.path, state.library.folders, library.folders);
+  }
+  state.library = library;
   recordAppliedLibrarySnapshot(payload);
   $('#windowTitle').textContent = 'Eagle MultiView';
   $('.sidebar-library-label').textContent = payload.library.name || '资源库';
@@ -14452,7 +14604,10 @@ async function applyLibraryChange(payload) {
     }
   }
 
-  await refreshAllPanes({ reset: true, preserveScroll: true });
+  // A MultiView folder move changes only the tree: reload the panes whose
+  // items depend on it, not every pane.
+  if (payload.reason === 'folder-move' && !payload.fullRefresh && !reconciliation.missingFolderIds.length) refreshPanesForFolderTree();
+  else await refreshAllPanes({ reset: true, preserveScroll: true });
   if (reconciliation.missingSmartFolder) toast('当前智能文件夹已在 Eagle 中移除，已返回资源库根目录', 4000);
 }
 

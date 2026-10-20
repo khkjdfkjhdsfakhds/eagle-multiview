@@ -180,6 +180,9 @@ test('a lost write response is reported as uncertain without replay, and the que
 
 test('a library switch before writing cancels; a switch after writing never publishes the other library tree', async () => {
   const first = await fixture();
+  // Outside the trust window of the last library read (perf item 14 reuses
+  // one within it, as batch item writes do).
+  first.hub.libraryPathTrustMs = 0;
   first.adapter.libraryPath = '/other.library';
   await assert.rejects(first.hub.moveFolder(move()), error => error.code === 'LIBRARY_CHANGED');
   assert.equal(first.adapter.calls.length, 0);
@@ -286,4 +289,60 @@ test('a simultaneous rename is preserved while moving the same node, including t
   assert.equal(locate(hub.library.folders, 'C').folder.name, '新名字');
   assert.equal(locate(adapter.tree, 'C').folder.name, '新名字');
   assert.equal(adapter.calls.length, 1);
+});
+
+test('a move inside the library-read trust window reads the library info once, after the write', async () => {
+  const { adapter, hub } = await fixture();
+  let reads = 0;
+  const originalInfo = adapter.libraryInfo.bind(adapter);
+  adapter.libraryInfo = async () => { reads += 1; return originalInfo(); };
+  const result = await hub.moveFolder(move());
+  assert.equal(result.ok, true);
+  assert.equal(reads, 1);
+  assert.equal(locate(hub.library.folders, 'C').parent, 'B');
+});
+
+test('several folders move in one batch: one check, one read-back, one snapshot and one invalidation', async () => {
+  const { adapter, hub } = await fixture();
+  adapter.tree.push({ id: 'F', name: '另一个', children: [] });
+  await hub.connect({ notify: false });
+  let trees = 0;
+  const originalTree = adapter.folderTree.bind(adapter);
+  adapter.folderTree = async () => { trees += 1; return originalTree(); };
+  const changes = [], invalidations = [];
+  hub.on('library-changed', event => changes.push(event));
+  hub.on('query-invalidated', event => invalidations.push(event));
+  const result = await hub.moveFolders({ ids: ['C', 'F'], baseParentIds: ['A', null], parentId: 'B', libraryPath: '/fixture.library', origin: 12 });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.folders.map(folder => folder.id), ['C', 'F']);
+  assert.deepEqual(locate(adapter.tree, 'B').folder.children.map(folder => folder.id), ['E', 'C', 'F'], 'appended in the order given, as Eagle does');
+  assert.deepEqual(adapter.calls.map(call => call.id), ['C', 'F']);
+  assert.equal(trees, 2);
+  assert.equal(changes.length, 1);
+  assert.equal(changes[0].reason, 'folder-move');
+  assert.equal(changes[0].origin, 12);
+  assert.deepEqual(invalidations.map(event => [event.reason, event.ids]), [['folder-move', ['C', 'F']]]);
+});
+
+test('several folders placed next to a sibling go together in one script, in the order given', async () => {
+  const { adapter, hub } = await fixture();
+  adapter.tree.push({ id: 'F', name: '另一个', children: [] });
+  await hub.connect({ notify: false });
+  const result = await hub.moveFolders({ ids: ['F', 'C'], baseParentIds: [null, 'A'], parentId: 'B', anchorId: 'E', position: 'before',
+    targetSiblingIds: ['E'], baseSiblingIds: ['E'], libraryPath: '/fixture.library' });
+  assert.equal(result.ok, true);
+  assert.deepEqual(adapter.calls, [{ script: true }]);
+  assert.deepEqual(locate(adapter.tree, 'B').folder.children.map(folder => folder.id), ['F', 'C', 'E']);
+  assert.deepEqual(locate(hub.library.folders, 'B').folder.children.map(folder => folder.id), ['F', 'C', 'E']);
+  assert.deepEqual(locate(hub.library.folders, 'C').folder.children.map(folder => folder.id), ['D']);
+});
+
+test('a batch with one folder moved elsewhere meanwhile writes nothing and reports that folder', async () => {
+  const { adapter, hub } = await fixture();
+  adapter.tree.push({ id: 'F', name: '另一个', children: [] });
+  await hub.connect({ notify: false });
+  const result = await hub.moveFolders({ ids: ['C', 'F'], baseParentIds: ['A', 'A'], parentId: 'B', libraryPath: '/fixture.library' });
+  assert.equal(result.conflict, true);
+  assert.equal(result.id, 'F');
+  assert.equal(adapter.calls.length, 0);
 });

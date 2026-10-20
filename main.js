@@ -2632,6 +2632,16 @@ function setupIPC() {
     }
     return result;
   });
+  // Several selected folders dropped together (Eagle's moveFoldersToFolder /
+  // moveFoldersAsSibling): one batch, one confirmation, one broadcast.
+  handleRPC('folder:move-batch', async (event, mutation) => {
+    const result = await hub.moveFolders({ ...mutation, origin: event.sender.id });
+    if (result.ok && !result.noop) {
+      await resetFolderOrderOverlays(mutation.libraryPath, [...new Set([...mutation.baseParentIds, mutation.parentId])],
+        '文件夹已移动，但其他窗口正在排序；请刷新核对，不要重复移动');
+    }
+    return result;
+  });
   handleRPC('folder:remove', (event, mutation) => hub.removeFolder({ ...mutation, origin: event.sender.id }));
   handleRPC('folder:restore-removed', (event, data) => hub.restoreRemovedFolder({ ...data, origin: event.sender.id }));
   handleRPC('folder:copy-plan', (_event, request) => planFolderCopy(request));

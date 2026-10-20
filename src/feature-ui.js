@@ -1,7 +1,19 @@
 'use strict';
-window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canStart, cloneSortMemory = () => {} }) {
+const NO_FOLDER_MOVE_VIEW = { show: () => null, settle: () => {}, revert: () => {} };
+window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canStart, cloneSortMemory = () => {}, folderMoves = NO_FOLDER_MOVE_VIEW }) {
   let activeDialog = null;
   let moving = false;
+  // Drag-and-drop moves run one after another (dropQueue); the next drag may
+  // start while earlier ones are still being confirmed.
+  let dropQueue = Promise.resolve();
+  let queuedDrops = 0;
+  let dropEpoch = 0;
+  let dropFailure = '';
+  const blockedByDrops = () => {
+    if (!queuedDrops) return false;
+    notify('文件夹正在移动，请稍候再试');
+    return true;
+  };
   function element(tag, text, attrs = {}) {
     const node = document.createElement(tag);
     if (text) node.textContent = text;
@@ -56,7 +68,7 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
     return false;
   }
   async function moveFolder(id, target = undefined, frozen = null) {
-    if (!api.moveFolder || !canStart() || moving || activeDialog) return;
+    if (!api.moveFolder || !canStart() || moving || activeDialog || blockedByDrops()) return;
     const ctx = { ...(frozen || context()) };
     const { entries, byId } = treeIndex(ctx.folders);
     if (!byId.has(id)) return;
@@ -76,7 +88,7 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
       return result;
     };
     const refreshAfterMove = async result => {
-      try { await refresh(); }
+      try { await refresh({ afterFolderMove: true }); }
       catch (error) { notify(`文件夹已移动，但视图刷新失败：${error.message}。请刷新核对，不必重复移动。`, 6000); return; }
       notify(result.noop ? '文件夹已在目标位置' : '文件夹已移动');
     };
@@ -147,7 +159,7 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
   // Eagle's moveFolders: several selected folders to one new parent, each
   // with the same conflict check as one; one inside another moves with it.
   async function moveFolders(ids = []) {
-    if (!api.moveFolder || !canStart() || moving || activeDialog) return;
+    if (!api.moveFolder || !canStart() || moving || activeDialog || blockedByDrops()) return;
     const ctx = { ...context() };
     const { entries, byId } = treeIndex(ctx.folders);
     const picked = new Set(ids);
@@ -208,7 +220,7 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
           moved += 1;
         }
         form.close();
-        try { await refresh(); } catch (error) { notify(`文件夹已移动，但视图刷新失败：${error.message}。请刷新核对，不必重复移动。`, 6000); return; }
+        try { await refresh({ afterFolderMove: true }); } catch (error) { notify(`文件夹已移动，但视图刷新失败：${error.message}。请刷新核对，不必重复移动。`, 6000); return; }
         notify(`已移动 ${moved} 个文件夹`);
       } catch (error) {
         form.status.textContent = moved ? `已移动 ${moved} 个；${error.message}` : error.message;
@@ -221,7 +233,7 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
   // says how much it will create (F-03). Without a target (the context menu)
   // the dialog also picks the destination.
   async function copyFolder(id, target = undefined, frozen = null, placement = null) {
-    if (!api.copyFolder || !canStart() || moving || activeDialog) return;
+    if (!api.copyFolder || !canStart() || moving || activeDialog || blockedByDrops()) return;
     const ctx = { ...(frozen || context()) };
     const { entries, byId } = treeIndex(ctx.folders);
     const source = byId.get(id);
@@ -305,6 +317,65 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
       } finally { moving = false; }
     };
   }
+  // Sidebar order of a set of folders (Eagle sorts dragged folders by where
+  // they sit on screen before moving them).
+  function sidebarOrder(ctx, ids) {
+    const wanted = new Set(ids), rank = new Map();
+    const visit = (folders, parentId) => {
+      for (const folder of ctx.folderOrder ? ctx.folderOrder(parentId, folders) : folders || []) {
+        if (wanted.has(folder.id)) rank.set(folder.id, rank.size);
+        if (rank.size === wanted.size) return;
+        visit(folder.children, folder.id);
+      }
+    };
+    visit(ctx.folders, null);
+    return [...ids].sort((a, b) => rank.get(a) - rank.get(b));
+  }
+  // A drop moves at once, as in Eagle: the tree shows the result before the
+  // request goes out (folderMoves.show) and puts it back if Eagle does not
+  // confirm it. Drops queue behind each other; each one's source parents were
+  // read from the tree as it showed the earlier ones, which is what Eagle has
+  // once they are confirmed. After a failure the drops still waiting are
+  // dropped too rather than sent against a tree that never happened.
+  function dropFolders(payload, target, ctx) {
+    const ids = payload.ids || [payload.id];
+    const baseParentIds = payload.baseParentIds || [payload.baseParentId];
+    const placement = target.placement || null;
+    const view = folderMoves.show({ ids, baseParentIds, parentId: target.parentId, anchorId: placement?.anchorId ?? null,
+      position: placement?.position ?? null, targetSiblingIds: placement?.targetSiblingIds ?? null });
+    const epoch = dropEpoch;
+    queuedDrops += 1;
+    notify('正在移动文件夹…');
+    const run = dropQueue.then(async () => {
+      if (epoch !== dropEpoch) {
+        folderMoves.revert(view);
+        notify(`${dropFailure}；之后的移动已取消`, 6000);
+        return;
+      }
+      try {
+        if (context().libraryPath !== ctx.libraryPath) throw new Error('资源库已切换，请重新选择。');
+        const request = { parentId: target.parentId, libraryPath: ctx.libraryPath, ...placement };
+        const result = ids.length === 1
+          ? await api.moveFolder({ id: ids[0], baseParentId: baseParentIds[0], ...request })
+          : await api.moveFolders({ ids, baseParentIds, ...request });
+        if (context().libraryPath !== ctx.libraryPath) throw new Error('资源库已切换；移动请求针对原库，请回到原库核对结果。');
+        if (result?.conflict) {
+          const name = ids.length > 1 && treeIndex(ctx.folders).byId.get(result.id)?.folder.name;
+          throw new Error(name ? `“${name}”已在其他窗口移动，请刷新后重新选择目标。` : '文件夹已在其他窗口移动，请刷新后重新选择目标。');
+        }
+        if (!result?.ok) throw new Error('Eagle 尚未确认移动结果，请先刷新核对。');
+        folderMoves.settle(view);
+        notify(result.noop ? '文件夹已在目标位置' : ids.length > 1 ? `已移动 ${ids.length} 个文件夹` : '文件夹已移动');
+      } catch (error) {
+        dropEpoch += 1;
+        dropFailure = error.message;
+        folderMoves.revert(view);
+        notify(error.message, 6000);
+      }
+    }).finally(() => { queuedDrops -= 1; });
+    dropQueue = run;
+    return run;
+  }
   const FOLDER_TYPE = 'application/x-eagle-multiview-folder-node';
   let dragAttached = false;
   let activeFolderDrag = null;
@@ -374,6 +445,15 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
       if (!payload || payload.libraryPath !== ctx.libraryPath) return false;
       const { byId } = treeIndex(ctx.folders);
       if (target !== null && !byId.has(target)) return false;
+      if (payload.ids) {
+        // Several folders (Eagle's moveFolders*): never onto or into one of
+        // them, never as their own sibling anchor, and not where all already
+        // are. MultiView's Option copy takes one folder only.
+        if (copy || !payload.ids.every(id => byId.has(id))) return false;
+        if (destination.placement && payload.ids.includes(destination.placement.anchorId)) return false;
+        if (!destination.placement && payload.ids.every(id => byId.get(id).parent === target)) return false;
+        return !payload.ids.some(id => withinFolder(byId, target, id));
+      }
       const source = byId.get(payload.id);
       // A copy may land right next to its source; a move onto itself is a no-op.
       if (!source || (!copy && !destination.placement && target === payload.baseParentId)
@@ -384,9 +464,21 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
       const sourceNode = event.target.closest?.('[data-folder-node-id]');
       if (!sourceNode || !event.dataTransfer) { activeFolderDrag = null; clearFeedback(); return; }
       const ctx = context();
-      const source = treeIndex(ctx.folders).byId.get(sourceNode.dataset.folderNodeId);
+      const { byId } = treeIndex(ctx.folders);
+      const source = byId.get(sourceNode.dataset.folderNodeId);
       if (!source || !ctx.libraryPath || activeDialog || moving || !canStart()) { event.preventDefault(); return; }
       activeFolderDrag = { id: source.folder.id, libraryPath: ctx.libraryPath, baseParentId: source.parent };
+      // A tree row that is one of the selected folders drags them all, minus
+      // any inside another selected one (it travels with that one), as Eagle.
+      const selection = (ctx.folderSelection || []).filter(id => byId.has(id));
+      if (api.moveFolders && selection.length > 1 && selection.includes(source.folder.id) && sourceNode.matches('.folder-node > .folder-row')) {
+        const picked = new Set(selection);
+        const outer = selection.filter(id => { for (let parent = byId.get(id).parent; parent; parent = byId.get(parent)?.parent) if (picked.has(parent)) return false; return true; });
+        if (outer.length > 1) {
+          const ids = sidebarOrder(ctx, outer);
+          Object.assign(activeFolderDrag, { ids, baseParentIds: ids.map(id => byId.get(id).parent) });
+        }
+      }
       event.dataTransfer.setData(FOLDER_TYPE, JSON.stringify(activeFolderDrag));
       event.dataTransfer.effectAllowed = 'copyMove';
       // Only logical-folder drags are captured. Existing item/native-file
@@ -420,17 +512,22 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
       try { payload = JSON.parse(event.dataTransfer.getData(FOLDER_TYPE)); } catch { activeFolderDrag = null; return; }
       activeFolderDrag = null;
       const ctx = context(), target = destination(event, ctx);
-      if (!target || typeof payload?.id !== 'string' ||
-          !(payload.baseParentId === null || typeof payload.baseParentId === 'string') ||
+      const validParent = value => value === null || typeof value === 'string';
+      if (!target || typeof payload?.id !== 'string' || !validParent(payload.baseParentId) ||
+          (payload.ids !== undefined && !(Array.isArray(payload.ids) && payload.ids.length > 1 && payload.ids.every(id => typeof id === 'string')
+            && Array.isArray(payload.baseParentIds) && payload.baseParentIds.length === payload.ids.length && payload.baseParentIds.every(validParent)
+            && api.moveFolders)) ||
           !allowed(payload, target, ctx, { copy: event.altKey })) return;
-      // Release submits once; hover never writes. The source parent remains
+      // Release submits once; hover never writes. The source parents remain
       // frozen from dragstart rather than silently rebasing a concurrent move.
       const copy = event.altKey;
-      setTimeout(() => (copy
-        ? copyFolder(payload.id, target.parentId, ctx, target.placement)
-        : moveFolder(payload.id, target.parentId, { ...ctx, sourceId: payload.id,
-          sourceParentId: payload.baseParentId, placement: target.placement }))
-        .catch(error => notify(error.message)), 0);
+      if (copy) {
+        setTimeout(() => copyFolder(payload.id, target.parentId, ctx, target.placement).catch(error => notify(error.message)), 0);
+        return;
+      }
+      if (moving || activeDialog || !canStart()) return;
+      // After the drag has ended: the move redraws the tree under the source row.
+      setTimeout(() => dropFolders(payload, target, ctx), 0);
     }, true);
     document.addEventListener('dragend', event => {
       if (!activeFolderDrag && !isFolderDrag(event)) return;

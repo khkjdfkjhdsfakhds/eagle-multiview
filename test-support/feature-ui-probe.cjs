@@ -146,14 +146,24 @@ app.setPath('userData', profile);
     await until(() => callCount()===dragCount+1);
     const dropPayload=window.__uiTestCalls.filter(x=>x.kind==='move-folder').at(-1).payload;
     assert(dropPayload.parentId==='eagle-folder' && dropPayload.baseParentId===null,'direct drop lost frozen destination/source parent');
+    // Perf 14: the tree shows the drop at once (Eagle moves in memory), with
+    // the target opened as Eagle's moveFoldersToFolder does.
+    assert(document.querySelector('.folder-node > .folder-row[data-folder-node-id="eagle-folder"][aria-expanded="true"] + .folder-children > .folder-node > .folder-row[data-folder-node-id="mv-folder"]'),'drop is not shown in the tree at once');
     await wait(80);
     assert(!document.querySelector('[data-folder-node-drop]'),'drop feedback remained after drop');
+    // The fixture's Eagle never moves anything: its next snapshot puts the
+    // tree back (a confirmed move stays only until a snapshot arrives).
+    const resync = async () => {
+      window.__featureEmit(window.__featureState.libraryPath);
+      await until(() => document.querySelector('#folderTree > .folder-node > .folder-row[data-folder-node-id="mv-folder"]'));
+    };
+    await resync();
 
     renderPaneLayout('vertical2', { refresh: false });
     const [sourcePane, targetPane] = state.panes;
     withActivePane(targetPane.id, () => navigate({kind:'folder',id:'eagle-folder'}, {refreshView:false,skipDiscard:true}));
     const paneDropData = new DataTransfer();
-    const paneSource = document.querySelector('[data-folder-node-id="mv-folder"]');
+    let paneSource = document.querySelector('[data-folder-node-id="mv-folder"]');
     paneSource.dispatchEvent(new DragEvent('dragstart',{bubbles:true,cancelable:true,dataTransfer:paneDropData}));
     const paneTarget = paneRoot(targetPane.id).querySelector('#gridScroller');
     const beforePaneDrop = callCount();
@@ -163,6 +173,8 @@ app.setPath('userData', profile);
     await until(() => callCount()===beforePaneDrop+1);
     assert(window.__uiTestCalls.filter(x=>x.kind==='move-folder').at(-1).payload.parentId==='eagle-folder','other-pane drop used the active pane instead of target pane');
     assert(!paneRoot(targetPane.id).hasAttribute('data-folder-node-drop'),'other-pane feedback remained after drop');
+    await resync();
+    paneSource = document.querySelector('[data-folder-node-id="mv-folder"]');
     const copyData = new DataTransfer();
     paneSource.dispatchEvent(new DragEvent('dragstart',{bubbles:true,cancelable:true,dataTransfer:copyData}));
     copyData.setData('application/x-eagle-multiview-folder-node', JSON.stringify({id:'mv-folder',baseParentId:null,libraryPath:'/tmp/EagleMV-UI-Test.library'}));
@@ -216,6 +228,8 @@ app.setPath('userData', profile);
     await wait(80);
     const rootPayload=window.__uiTestCalls.filter(x=>x.kind==='move-folder').at(-1).payload;
     assert(rootPayload.id==='child-folder' && rootPayload.parentId===null && rootPayload.baseParentId==='mv-folder','cross-window drag lost source parent/root intent');
+    window.__featureEmit(window.__featureState.libraryPath);
+    await until(() => !document.querySelector('#folderTree > .folder-node > .folder-row[data-folder-node-id="child-folder"]'));
 
     const foreignData=new DataTransfer();
     foreignData.setData('application/x-eagle-multiview-folder-node',JSON.stringify({id:'mv-folder',baseParentId:null,libraryPath:'/other.library'}));
