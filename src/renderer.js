@@ -4414,29 +4414,91 @@ function countFolders(folders) {
   return (folders || []).reduce((total, folder) => total + 1 + countFolders(folder.children), 0);
 }
 
+// The folder section is kept row by row: each row's markup is remembered by
+// folder id, and a redraw replaces only the rows whose markup changed and adds
+// or drops only the branches that opened or closed. Rebuilding every row of a
+// fully expanded tree (~6,000 rows) took 300–500 ms per sync or toggle.
+const folderTreeRows = new Map();
+let folderTreeHead = '';
+let folderTreeLabel = null;
+let folderTreeLibraryPath = null;
+
+function folderTreeRowHTML(folder, expanded) {
+  const children = folder.children || [];
+  const count = folderTreeCount(folder, children.length > 0 && expanded);
+  return `<button class="folder-row ${folderInSelection(folder.id) ? 'active' : ''}" data-folder-id="${escapeHTML(folder.id)}" data-folder-node-id="${escapeHTML(folder.id)}" draggable="true" data-folder-name="${escapeHTML(folder.name)}" title="${escapeHTML(folder.name)}" aria-expanded="${children.length ? String(expanded) : 'false'}">
+        ${children.length ? `<span class="folder-toggle" data-toggle-folder="${escapeHTML(folder.id)}">${eagleIcon('ic-arrow-right.svg', `disclosure-icon${expanded ? ' expanded' : ''}`)}</span>` : '<span class="folder-toggle spacer"></span>'}
+        <span class="folder-icon">${eagleIcon('ic-filter-item-folder.svg')}${folderColorDot(folder)}</span><span class="folder-name">${escapeHTML(folder.name)}</span>${folderLockBadge(folder)}
+        ${folderCountBadge(count)}
+      </button>`;
+}
+
+function orderedTreeFolders(folders, parentId) {
+  const view = parentId ? { kind: 'folder', id: parentId } : { kind: 'root' };
+  return window.EagleMVManualOrder.sort(folders || [], manualOrder(view, 'folders'));
+}
+
+// One level of the folder section in display order, remembering each row.
+function folderTreeNodesHTML(folders, parentId = null) {
+  return orderedTreeFolders(folders, parentId).map(folder => {
+    const expanded = state.expandedFolders.has(folder.id);
+    const row = folderTreeRowHTML(folder, expanded);
+    folderTreeRows.set(folder.id, row);
+    return `<div class="folder-node">
+      ${row}
+      ${folder.children?.length && expanded ? `<div class="folder-children">${folderTreeNodesHTML(folder.children, folder.id)}</div>` : ''}
+    </div>`;
+  }).join('');
+}
+
+function folderTreeMarkupElement(markup) {
+  const template = document.createElement('template');
+  template.innerHTML = markup;
+  return template.content.firstElementChild;
+}
+
+// Brings one level (the .folder-node elements of `container` after `after`)
+// in line with the folders it should show; nodes still wanted are kept.
+function reconcileFolderTreeLevel(container, after, folders, parentId) {
+  const ordered = orderedTreeFolders(folders, parentId);
+  const wanted = new Set(ordered.map(folder => folder.id));
+  const existing = new Map();
+  for (let node = after ? after.nextElementSibling : container.firstElementChild, next; node; node = next) {
+    next = node.nextElementSibling;
+    const id = node.firstElementChild?.dataset.folderNodeId;
+    if (node.classList.contains('folder-node') && wanted.has(id) && !existing.has(id)) existing.set(id, node);
+    else node.remove();
+  }
+  let cursor = after ? after.nextElementSibling : container.firstElementChild;
+  for (const folder of ordered) {
+    let node = existing.get(folder.id);
+    existing.delete(folder.id);
+    if (node) reconcileFolderTreeNode(node, folder);
+    else node = folderTreeMarkupElement(folderTreeNodesHTML([folder], parentId));
+    if (node === cursor) cursor = cursor.nextElementSibling;
+    else container.insertBefore(node, cursor);
+  }
+}
+
+function reconcileFolderTreeNode(node, folder) {
+  const expanded = state.expandedFolders.has(folder.id);
+  const markup = folderTreeRowHTML(folder, expanded);
+  if (folderTreeRows.get(folder.id) !== markup) {
+    node.firstElementChild.replaceWith(folderTreeMarkupElement(markup));
+    folderTreeRows.set(folder.id, markup);
+  }
+  const box = node.lastElementChild?.classList.contains('folder-children') ? node.lastElementChild : null;
+  if (!(folder.children?.length && expanded)) { box?.remove(); return; }
+  if (box) reconcileFolderTreeLevel(box, null, folder.children, folder.id);
+  else node.insertAdjacentHTML('beforeend', `<div class="folder-children">${folderTreeNodesHTML(folder.children, folder.id)}</div>`);
+}
+
 function renderFolderTree() {
   if (!state.library) return;
   // The sidebar highlights the pane the user is in, even when a background
   // pane's refresh is what asked for the redraw (B2-07).
   if (renderingBackgroundPane()) return withActivePane(foregroundPaneId, renderFolderTree);
   const tree = $('#folderTree');
-  const folderHTML = (folders, parentId = null) => {
-    const view=parentId ? {kind:'folder',id:parentId} : {kind:'root'};
-    const ordered=window.EagleMVManualOrder.sort(folders || [],manualOrder(view,'folders'));
-    return ordered.map(folder => {
-    const children = folder.children || [];
-    const expanded = state.expandedFolders.has(folder.id);
-    const count = folderTreeCount(folder, children.length > 0 && expanded);
-    return `<div class="folder-node">
-      <button class="folder-row ${folderInSelection(folder.id) ? 'active' : ''}" data-folder-id="${escapeHTML(folder.id)}" data-folder-node-id="${escapeHTML(folder.id)}" draggable="true" data-folder-name="${escapeHTML(folder.name)}" title="${escapeHTML(folder.name)}" aria-expanded="${children.length ? String(expanded) : 'false'}">
-        ${children.length ? `<span class="folder-toggle" data-toggle-folder="${escapeHTML(folder.id)}">${eagleIcon('ic-arrow-right.svg', `disclosure-icon${expanded ? ' expanded' : ''}`)}</span>` : '<span class="folder-toggle spacer"></span>'}
-        <span class="folder-icon">${eagleIcon('ic-filter-item-folder.svg')}${folderColorDot(folder)}</span><span class="folder-name">${escapeHTML(folder.name)}</span>${folderLockBadge(folder)}
-        ${folderCountBadge(count)}
-      </button>
-      ${children.length && expanded ? `<div class="folder-children">${folderHTML(children,folder.id)}</div>` : ''}
-    </div>`;
-    }).join('');
-  };
   const smartFolderHTML = folders => (folders || []).map(folder => {
     const children = folder.children || [];
     const expanded = state.expandedFolders.has(folder.id);
@@ -4456,7 +4518,9 @@ function renderFolderTree() {
       <span class="folder-toggle spacer"></span><span class="folder-icon smart">${uiIcon('smart')}</span><span class="folder-name">${escapeHTML(folder.name)}</span></button>`
     : `<button class="folder-row ${state.currentView.kind === 'folder' && state.currentView.id === folder.id ? 'active' : ''}" data-folder-id="${escapeHTML(folder.id)}" data-folder-node-id="${escapeHTML(folder.id)}" draggable="true" data-folder-name="${escapeHTML(folder.name)}">
       <span class="folder-toggle spacer"></span><span class="folder-icon">${eagleIcon('ic-filter-item-folder.svg')}${folderColorDot(folder)}</span><span class="folder-name">${escapeHTML(folder.name)}</span>${folderLockBadge(folder)}${folderCountBadge(folder.imageCount)}</button>`).join('');
-  tree.innerHTML = `
+  // Everything above the folder section: special rows, quick access, smart
+  // folders. Small, so it is redrawn as one piece when any of it changes.
+  const head = `
     <button class="folder-row ${state.currentView.kind === 'root' ? 'active' : ''}" data-special="root" data-folder-node-root=""><span class="folder-toggle spacer"></span><span class="folder-icon special">${uiIcon('library')}</span><span class="folder-name">资源库根目录</span></button>
     <button class="folder-row ${state.currentView.kind === 'all' ? 'active' : ''}" data-special="all"><span class="folder-toggle spacer"></span><span class="folder-icon special">${eagleIcon('ic-sidebar-all.svg')}</span><span class="folder-name">全部</span></button>
     <button class="folder-row ${state.currentView.kind === 'unfiled' ? 'active' : ''}" data-special="unfiled"><span class="folder-toggle spacer"></span><span class="folder-icon special">${eagleIcon('ic-sidebar-unfiled.svg')}</span><span class="folder-name">未分类</span></button>
@@ -4467,14 +4531,45 @@ function renderFolderTree() {
     <button class="folder-row ${state.currentView.kind === 'trash' ? 'active' : ''}" data-special="trash"><span class="folder-toggle spacer"></span><span class="folder-icon special">${uiIcon('trash')}</span><span class="folder-name">回收站</span></button>
     ${quickHTML ? `<div class="folder-section-label">快速访问 (${quickEntries.length})</div>${quickHTML}` : ''}
     ${smartHTML ? `<div class="folder-section-label">智能文件夹</div>${smartHTML}` : ''}
-    <div class="folder-section-label">文件夹 (${countFolders(state.library.folders)})</div>${folderHTML(state.library.folders)}
     `;
+  const label = `文件夹 (${countFolders(state.library.folders)})`;
   attachFolderDragTargets();
+  if (folderTreeLabel?.parentNode === tree && folderTreeLibraryPath === state.library.path) {
+    if (head !== folderTreeHead) {
+      while (tree.firstChild !== folderTreeLabel) tree.firstChild.remove();
+      folderTreeLabel.insertAdjacentHTML('beforebegin', head);
+      folderTreeHead = head;
+    }
+    if (folderTreeLabel.textContent !== label) folderTreeLabel.textContent = label;
+    reconcileFolderTreeLevel(tree, folderTreeLabel, state.library.folders, null);
+    return;
+  }
+  // First draw, or another library: build the whole tree at once.
+  folderTreeRows.clear();
+  tree.innerHTML = `${head}<div class="folder-section-label">${label}</div>${folderTreeNodesHTML(state.library.folders)}
+    `;
+  folderTreeLabel = [...tree.querySelectorAll(':scope > .folder-section-label')].at(-1);
+  folderTreeHead = head;
+  folderTreeLibraryPath = state.library.path;
 }
 
 function toggleFolder(id) {
   state.expandedFolders.has(id) ? state.expandedFolders.delete(id) : state.expandedFolders.add(id);
-  renderFolderTree();
+  renderFolderBranch(id);
+}
+
+// Opening or closing a folder redraws its row and adds or drops its children;
+// the rest of the tree is left as it is.
+function renderFolderBranch(id) {
+  if (!state.library) return;
+  if (renderingBackgroundPane()) return withActivePane(foregroundPaneId, () => renderFolderBranch(id));
+  const tree = $('#folderTree');
+  const row = folderTreeLabel?.parentNode === tree && folderTreeLibraryPath === state.library.path
+    ? tree.querySelector(`.folder-node > .folder-row[data-folder-node-id="${CSS.escape(id)}"]`) : null;
+  const folder = row && libraryFolder(id);
+  // A smart folder (its section is redrawn whole) or a stale row: full pass.
+  if (!folder || findFolder(state.library.smartFolders, id)) return renderFolderTree();
+  reconcileFolderTreeNode(row.parentElement, folder);
 }
 
 function handleFolderTargetDragOver(event, targetElement) {
@@ -4489,42 +4584,50 @@ function handleFolderTargetDragOver(event, targetElement) {
   return true;
 }
 
+let folderTreeDropBound = false;
 function attachFolderDragTargets() {
   attachManualDrag();
   selectedFeatureUI().attachFolderDrag?.();
-  for (const row of document.querySelectorAll('[data-folder-id]')) {
-    row.addEventListener('dragover', event => {
-      handleFolderTargetDragOver(event, row);
-    });
-    row.addEventListener('dragleave', () => row.classList.remove('drop-target'));
-    row.addEventListener('drop', event => {
-      const drop = resolveItemDrop(event);
-      const dropKind = drop.kind;
-      if (dropKind === 'unsupported') return;
-      event.preventDefault();
-      event.stopPropagation();
-      row.classList.remove('drop-target');
-      const folderId = row.dataset.folderId;
-      if (dropKind === 'external-files') {
-        scheduleExternalFolderImport(event.dataTransfer, folderId, state.activePaneId, { ignoreDirectories: true });
-        return;
-      }
-      const ids = drop.ids;
-      if (!ids.length) {
-        toast('无法识别拖入的素材，请重新拖动', 3500);
-        clearDragUI();
-        return;
-      }
-      const session = drop.session;
-      const libraryPath = session?.libraryPath || state.library?.path;
-      const folderName = row.dataset.folderName;
-      const sourceFolderId = session?.sourceFolderId || null;
-      const sourceFolderIds = session?.sourceFolderIds || null;
-      const move = Boolean(sourceFolderId && !event.altKey);
-      const sourcePaneId = session ? (session.sourcePaneId || state.dragSourcePaneId || null) : null;
-      scheduleDropTask(() => addItemsToFolder(ids, folderId, folderName, libraryPath, { move, sourceFolderId, sourceFolderIds, sourcePaneId }));
-    });
-  }
+  if (folderTreeDropBound) return;
+  folderTreeDropBound = true;
+  // Delegated to the tree, so rows drawn later (a branch opened, a row
+  // redrawn) take item and file drops without listeners of their own.
+  const tree = $('#folderTree');
+  const folderRow = event => event.target.closest?.('[data-folder-id]') || null;
+  tree.addEventListener('dragover', event => {
+    const row = folderRow(event);
+    if (row) handleFolderTargetDragOver(event, row);
+  });
+  tree.addEventListener('dragleave', event => folderRow(event)?.classList.remove('drop-target'));
+  tree.addEventListener('drop', event => {
+    const row = folderRow(event);
+    if (!row) return;
+    const drop = resolveItemDrop(event);
+    const dropKind = drop.kind;
+    if (dropKind === 'unsupported') return;
+    event.preventDefault();
+    event.stopPropagation();
+    row.classList.remove('drop-target');
+    const folderId = row.dataset.folderId;
+    if (dropKind === 'external-files') {
+      scheduleExternalFolderImport(event.dataTransfer, folderId, state.activePaneId, { ignoreDirectories: true });
+      return;
+    }
+    const ids = drop.ids;
+    if (!ids.length) {
+      toast('无法识别拖入的素材，请重新拖动', 3500);
+      clearDragUI();
+      return;
+    }
+    const session = drop.session;
+    const libraryPath = session?.libraryPath || state.library?.path;
+    const folderName = row.dataset.folderName;
+    const sourceFolderId = session?.sourceFolderId || null;
+    const sourceFolderIds = session?.sourceFolderIds || null;
+    const move = Boolean(sourceFolderId && !event.altKey);
+    const sourcePaneId = session ? (session.sourcePaneId || state.dragSourcePaneId || null) : null;
+    scheduleDropTask(() => addItemsToFolder(ids, folderId, folderName, libraryPath, { move, sourceFolderId, sourceFolderIds, sourcePaneId }));
+  });
 }
 
 // The item query a pane's view pages through (refresh) and locates in.
