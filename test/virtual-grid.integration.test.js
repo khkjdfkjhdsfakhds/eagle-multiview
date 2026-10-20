@@ -14,7 +14,7 @@ test('virtual grid: a small DOM window placed by the computed layout in all four
   const out = JSON.parse(line.slice('EAGLEMV_VIRTUAL_GRID '.length));
   assert.equal(out.flexCards, 1200, 'with the switch off every card is in the DOM');
   const window = (label, entry, { contiguous = true } = {}) => {
-    assert.ok(entry.count > 0 && entry.count < 80, `${label}: ${entry.count} cards in the DOM`);
+    assert.ok(entry.count > 0 && entry.count < 200, `${label}: ${entry.count} cards in the DOM (of 1200)`);
     assert.ok(entry.off < 0.05, `${label}: cards ${entry.off}px off their computed boxes`);
     if (contiguous) assert.equal(entry.contiguous, true, `${label}: one run of cards`);
     assert.equal(entry.covers, true, `${label}: the viewport's top is covered`);

@@ -3,7 +3,9 @@
 // in the shortest column like Eagle's GridLayout, a lazy-load page leaves the
 // cards above where they were, and a narrower pane or another thumbnail size
 // lays the cards out again without overlap. Box selection still hits the
-// placed cards.
+// placed cards. EAGLEMV_WATERFALL_VIRTUAL=1 runs it on the virtual grid
+// (perf item 13), whose cards are checked from its computed layout (only
+// those near the viewport are in the DOM).
 const { app, BrowserWindow } = require('electron');
 const path = require('node:path');
 app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-waterfall-'));
@@ -18,6 +20,7 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-wat
     const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const assert = (value, message) => { if (!value) throw Error(message); };
+    virtualGridEnabled = ${JSON.stringify(process.env.EAGLEMV_WATERFALL_VIRTUAL === '1')};
     for (let n = 0; n < 150 && !state.connected; n++) await wait(20);
     const pane = state.panes[0];
     pane.currentView = { kind: 'folder', id: 'mv-folder' };
@@ -25,7 +28,14 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-wat
     await refresh({ reset: true, preserveScroll: false, paneId: pane.id });
     await frame();
     const grid = () => paneQuery(pane.id, '.asset-grid.waterfall');
-    const boxes = () => [...grid().children].map(card => ({ id: card.dataset.id, left: card.offsetLeft, top: card.offsetTop, width: card.offsetWidth, height: card.offsetHeight }));
+    // Every card's box: from the DOM, or from a virtual grid's layout (with
+    // whole-pixel heights, as offsetHeight reads them).
+    const boxes = () => {
+      const virtual = grid()._virtual;
+      if (!virtual) return [...grid().children].map(card => ({ id: card.dataset.id, left: card.offsetLeft, top: card.offsetTop, width: card.offsetWidth, height: card.offsetHeight }));
+      const { layout, ids } = virtual;
+      return ids.map((id, i) => ({ id, left: layout.left[i], top: layout.top[i], width: layout.width[i], height: Math.round(layout.height[i]) }));
+    };
     const check = (label) => {
       const list = boxes();
       const lefts = [...new Set(list.map(box => box.left))].sort((a, b) => a - b);
@@ -48,6 +58,11 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-wat
         bottoms.set(column, box.top + box.height + 12);
       }
       const height = grid().offsetHeight;
+      // A virtual grid's painted cards sit where its layout says.
+      if (grid()._virtual) for (const card of grid().children) {
+        const box = list.find(entry => entry.id === card.dataset.id);
+        assert(Math.abs(card.offsetLeft - box.left) <= 1 && Math.abs(card.offsetTop - box.top) <= 1, label + ': painted ' + card.dataset.id + ' off its layout box');
+      }
       assert(Math.abs(height - (Math.max(...bottoms.values()) - 12)) <= 1, label + ': grid height ' + height + ' does not enclose the cards');
       return { columns: lefts.length, count: list.length };
     };

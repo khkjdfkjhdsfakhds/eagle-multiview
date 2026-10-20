@@ -180,13 +180,17 @@ const waterfallResize = typeof ResizeObserver === 'function' ? new ResizeObserve
 const virtualGridAPI = window.EagleMVVirtualGrid;
 const VIRTUAL_GRID_MODES = new Set(['justified', 'grid', 'waterfall', 'list']);
 // Cards are kept this far beyond each edge of the viewport, at least one
-// viewport, so a fast scroll or a fling never shows an empty row.
-const VIRTUAL_GRID_BUFFER_MIN = 800;
+// viewport, so a fast scroll or a fling never shows an empty row: Eagle's
+// InfiniteGrid threshold (2000px), so the same cards stay rendered and a
+// short scroll back finds its thumbnails still loaded.
+const VIRTUAL_GRID_BUFFER_MIN = 2000;
 // Chromium cannot lay out a box much taller than 33.5M px. Past this the
 // scroll range is compressed onto it (see virtualViewTop).
 let virtualGridMaxHeight = 30000000;
-let virtualGridEnabled = false;
-try { virtualGridEnabled = localStorage.getItem('eaglemv.virtualGrid') === '1'; } catch {}
+// On unless localStorage eaglemv.virtualGrid is '0' (the plain grid, kept
+// for comparison and as a fallback).
+let virtualGridEnabled = true;
+try { virtualGridEnabled = localStorage.getItem('eaglemv.virtualGrid') !== '0'; } catch {}
 try { cardDisplay = cardDisplayAPI.parse(localStorage.getItem(cardDisplayAPI.STORAGE_KEY)); } catch {}
 window.addEventListener('storage', event => {
   if (event.key === cardDisplayAPI.STORAGE_KEY) adoptCardDisplay(cardDisplayAPI.parse(event.newValue));
@@ -3186,7 +3190,7 @@ function revealItemCard(paneId, id, { block = 'nearest', focus = false } = {}) {
 // Eagle's InfiniteGrid recycles cards about 2000px out of view, and its
 // ↑/↓ (selectUp/selectDown) move from the selected card's element: with
 // that card recycled they do nothing.
-const EAGLE_GRID_RECYCLE_THRESHOLD = 2000;
+const EAGLE_GRID_RECYCLE_THRESHOLD = VIRTUAL_GRID_BUFFER_MIN;
 function recycledInEagle(paneId, box) {
   const scroller = paneQuery(paneId, '#gridScroller');
   if (!box || !scroller || !paneQuery(paneId, '#itemGrid > .asset-grid.virtual')) return false;

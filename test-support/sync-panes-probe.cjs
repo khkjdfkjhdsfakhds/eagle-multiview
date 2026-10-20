@@ -17,12 +17,15 @@ async function run() {
     await wait(30);
     document.querySelector('#paneLayoutPopover [data-layout="vertical2"]').click();
     await until(() => document.querySelectorAll('.content-pane').length === 2);
-    await until(() => document.querySelectorAll('.content-pane .item-card').length === 12);
+    // Both panes show all six items (a virtual grid paints the rows near its
+    // viewport; cardIn scrolls an item's card into view first).
+    await until(() => window.state.panes.length === 2 && window.state.panes.every(p => p.items.length === 6) && document.querySelectorAll('.content-pane .item-card').length >= 2);
+    const cardIn = (paneEl, id) => window.revealItemCard(paneEl.dataset.paneId, id) || paneEl.querySelector('.item-card[data-id="' + id + '"]');
     const attrs = p => ({ selected: [...p.selected], preview: p.previewId });
     const read = () => ({ pane0: attrs(window.state.panes[0]), pane1: attrs(window.state.panes[1]) });
     const before = read();
     const activePane = document.querySelector('.content-pane.active');
-    const card = activePane.querySelector('.item-card[data-id="item-2"]');
+    const card = cardIn(activePane, 'item-2');
     const touchClick = target => {
       const ev = new MouseEvent('click', { bubbles: true });
       Object.defineProperty(ev, 'pointerType', { value: 'touch' });
@@ -52,12 +55,12 @@ async function run() {
     const starOf = p => p.previewId ? (p.items.find(i => i.id === p.previewId)?.star || 0) : 0;
     // Desktop-style selection is pane-local even while preview operations are
     // synchronized.
-    const card4 = activePane.querySelector('.item-card[data-id="item-4"]');
+    const card4 = cardIn(activePane, 'item-4');
     card4.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     await wait(120);
     const afterDesktopSelect = read();
     const siblingPane = document.querySelectorAll('.content-pane')[1];
-    const siblingCard5 = siblingPane.querySelector('.item-card[data-id="item-5"]');
+    const siblingCard5 = cardIn(siblingPane, 'item-5');
     siblingCard5.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     await wait(120);
     const afterIndependentSelect = read();
@@ -67,7 +70,7 @@ async function run() {
       item4: window.state.panes[0].items.find(i => i.id === 'item-4')?.star || 0,
       item5: window.state.panes[1].items.find(i => i.id === 'item-5')?.star || 0
     };
-    siblingPane.querySelector('#itemGrid .item-card[data-id="item-2"]')
+    cardIn(siblingPane, 'item-2')
       .dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     await wait(120);
     const afterPreviewOpen = read();

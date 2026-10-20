@@ -50,6 +50,7 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-vir
     setPaneViewMode('justified');
     applyThumbnailSize(168, { persist: false });
     // Flex positions with the virtual grid off, for comparison.
+    virtualGridEnabled = false;
     await refresh({ reset: true, paneId: pane.id, minimumCount: probe.items.length });
     await until(() => !pane.loading && pane.items.length === probe.items.length, 'loaded');
     const flexBox = grid().getBoundingClientRect();

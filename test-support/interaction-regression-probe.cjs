@@ -293,6 +293,8 @@ return {before:snapshot(),guardPrevented:unload.defaultPrevented,confirmations:w
   refreshSelection: `
 const scroller=pane(0).querySelector('#gridScroller'); scroller.scrollTop=scroller.scrollHeight; scroller.dispatchEvent(new Event('scroll'));
 await until(() => window.state.panes[0].items.some(item=>item.id==='item-200') && !window.state.panes[0].loading);
+// A page-two card: the virtual grid paints it once it is scrolled to.
+window.revealItemCard(window.state.panes[0].id,'item-200');
 click(pane(0).querySelector('[data-id="item-200"]')); const before=snapshot();
 document.dispatchEvent(new KeyboardEvent('keydown',{key:'3',code:'Digit3',bubbles:true}));
 await until(()=>window.__audit.calls.some(call=>call.kind==='mutate')); await settled();

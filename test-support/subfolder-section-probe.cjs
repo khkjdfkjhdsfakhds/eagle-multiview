@@ -37,7 +37,9 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-sub
     const [a, b] = state.panes;
     const toggle = paneId => paneQuery(paneId, '[data-toggle-subfolders]');
     const cards = paneId => paneRoot(paneId).querySelectorAll('.folder-card').length;
-    const firstFileTop = paneId => paneQuery(paneId, '.item-card').getBoundingClientRect().top;
+    // Where the files start: the asset grid's top (its first row). A virtual
+    // grid paints no card that far below the viewport.
+    const firstFileTop = paneId => paneQuery(paneId, '#itemGrid > .asset-grid').getBoundingClientRect().top;
     assert(toggle(a.id) && toggle(a.id).getAttribute('aria-expanded') === 'true', 'section not open by default');
     assert(toggle(a.id).textContent.includes('子文件夹') && toggle(a.id).textContent.includes('50'), 'heading text ' + toggle(a.id).textContent);
     assert(cards(a.id) === 50, 'open section shows ' + cards(a.id) + ' cards');
@@ -53,6 +55,8 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-sub
     assert(cards(a.id) === 0 && cards(b.id) === 0, 'folded section still shows cards (A ' + cards(a.id) + ', B ' + cards(b.id) + ')');
     assert(!a.selectedFolderCard, 'a folded card stayed selected');
     assert(firstFileTop(a.id) < innerHeight, 'files still below the fold at ' + firstFileTop(a.id));
+    const firstCard = paneQuery(a.id, '#itemGrid .item-card');
+    assert(firstCard && firstCard.getBoundingClientRect().top < innerHeight, 'the files moved up but their cards are not painted');
     assert(toggle(b.id).getAttribute('aria-expanded') === 'false', 'other pane not folded');
   })()`);
   // Remembered across a reload.

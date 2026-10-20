@@ -3,6 +3,9 @@
 // the changed card (selection, gif hover, list rows and 瀑布流 slots kept
 // right), a wholesale reorder still rebuilds, and a cross-window re-query
 // reads the loaded range in big pages and keeps the unchanged cards.
+// EAGLEMV_GRID_VIRTUAL=1 runs it on the virtual grid (perf item 13), where
+// only the painted cards are in the DOM: the same edits keep the same cards
+// among those.
 const { app, BrowserWindow } = require('electron');
 const path = require('node:path');
 app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-grid-incremental-'));
@@ -17,6 +20,7 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-gri
     const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     const until = async (fn, label) => { for (let i = 0; i < 250; i++) { if (fn()) return; await wait(20); } throw Error('timeout: ' + label); };
     const probe = window.__gridIncremental;
+    virtualGridEnabled = ${JSON.stringify(process.env.EAGLEMV_GRID_VIRTUAL === '1')};
     await until(() => state.connected, 'connect');
     const pane = activePane();
     pane.currentView = { kind: 'folder', id: 'mv-folder' };
@@ -37,7 +41,11 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-gri
       const item = Object.assign(probe.items.find(entry => entry.id === id), patch);
       probe.itemsChanged({ items: [JSON.parse(JSON.stringify(item))], source: 'multiview', origin: 'other-window', libraryPath: state.library.path });
     };
-    const out = { loaded: pane.items.length, cards: cards().length };
+    // Grid order: every card in the plain grid, the computed layout's ids in
+    // a virtual one; the painted cards must be one run of it.
+    const orderIds = () => grid()._virtual ? grid()._virtual.ids : ids();
+    const paintedRun = () => { const order = orderIds(); const first = order.indexOf(ids()[0]); return ids().every((id, k) => order[first + k] === id); };
+    const out = { loaded: pane.items.length, cards: cards().length, virtual: Boolean(grid()._virtual) };
 
     // 1. A rename in another window swaps that card only.
     let marks = mark();
@@ -76,8 +84,9 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-gri
     changed('g-0002', { name: 'G 0300 moved' });
     await settle();
     out.moveKept = kept(marks);
-    out.moveOrder = ids().join() === sortedItems().map(item => item.id).join();
-    out.moveIndex = ids().indexOf('g-0002');
+    out.moveCards = cards().length;
+    out.moveOrder = orderIds().join() === sortedItems().map(item => item.id).join() && paintedRun();
+    out.moveIndex = orderIds().indexOf('g-0002');
 
     // 5. A new sort direction reorders everything: the full rebuild.
     marks = mark();
@@ -95,6 +104,7 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-gri
     changed('g-0011', { tags: ['红色', '蓝色'] });
     await settle();
     out.listKept = kept(marks);
+    out.listCards = cards().length;
     out.listTags = card('g-0011').querySelector('.list-col-tags').textContent;
 
     // 7. 瀑布流: a same-height change keeps every slot; a new aspect lays the
@@ -107,6 +117,7 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-gri
     changed('g-0012', { star: 2 });
     await settle();
     out.waterfallKept = kept(marks);
+    out.waterfallCards = cards().length;
     out.waterfallSameSlots = JSON.stringify(slots()) === JSON.stringify(before);
     changed('g-0013', { width: 100, height: 400 });
     await settle();
@@ -123,6 +134,8 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-gri
     // unchanged cards and the selection stay.
     const scroller = document.querySelector('#gridScroller');
     scroller.scrollTop = 900;
+    // The virtual grid paints the rows scrolled to from the scroll event.
+    scroller.dispatchEvent(new Event('scroll'));
     const scrollBefore = scroller.scrollTop;
     state.selected = new Set(['g-0020', 'g-0021']);
     updateCardSelectionStyles();
@@ -137,14 +150,17 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-gri
     await settle();
     out.refreshQueries = probe.queries.map(query => query.offset + '+' + query.limit);
     out.refreshCount = pane.items.length;
-    out.refreshOrder = ids().join() === sortedItems().map(item => item.id).join();
-    out.refreshHasNew = ids().includes('g-new');
-    out.refreshDropped = !ids().includes(removed[0].id);
-    out.refreshEdited = card('g-0050').querySelector('.card-name').textContent;
+    out.refreshOrder = orderIds().join() === sortedItems().map(item => item.id).join() && paintedRun();
+    out.refreshHasNew = orderIds().includes('g-new');
+    out.refreshDropped = !orderIds().includes(removed[0].id);
     out.refreshKept = kept(marks);
+    out.refreshCards = cards().length;
     out.refreshScroll = scroller.scrollTop === scrollBefore;
     out.refreshSelection = [...pane.selected].sort();
     out.refreshSelectedCards = cards().filter(node => node.classList.contains('selected')).map(node => node.dataset.id);
+    out.refreshEdited = (card('g-0050') || revealItemCard(pane.id, 'g-0050')).querySelector('.card-name').textContent;
+    scroller.scrollTop = scrollBefore;
+    scroller.dispatchEvent(new Event('scroll'));
 
     // 9. New thumbnails for named items: no re-query, only those cards.
     marks = mark();
@@ -153,6 +169,7 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-gri
     await settle();
     out.thumbQueries = probe.queries.length;
     out.thumbKept = kept(marks);
+    out.thumbCards = cards().length;
     out.thumbSrc = card('g-0004').querySelector('img').getAttribute('src').endsWith('?v=77');
     return out;
   })()`);

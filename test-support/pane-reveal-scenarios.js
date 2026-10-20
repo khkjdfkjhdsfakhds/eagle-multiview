@@ -59,7 +59,8 @@
     query: createQuery({ search: 'no matching result' }), refreshView: false
   }));
   // Use the real item contextmenu event. A selected item preserves multi-selection.
-  const card = paneRoot(source.id).querySelector('.item-card[data-id="fixture-350"]');
+  // A virtual grid paints the page-two card once it is scrolled to.
+  const card = revealItemCard(source.id, 'fixture-350') || paneRoot(source.id).querySelector('.item-card[data-id="fixture-350"]');
   assert(card, 'source page-two item is missing');
   card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 400, clientY: 250 }));
   assert(targets().length === 1, 'item right-click did not expose the action');

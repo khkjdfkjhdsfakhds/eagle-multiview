@@ -29,16 +29,20 @@ const helpers=`
   const wait=ms=>new Promise(r=>setTimeout(r,ms));
   const until=async fn=>{for(let i=0;i<600;i++){if(fn())return;await wait(20);}throw Error('manual UI timeout');};
   const assert=(x,m)=>{if(!x)throw Error(m);};
+  // Grid order: the virtual grid's computed layout, or every card in the
+  // plain grid (the virtual grid paints only the rows near the viewport).
+  const gridIds=()=>{const g=document.querySelector('#itemGrid > .asset-grid');return g?._virtual?g._virtual.ids:[...document.querySelectorAll('.item-card')].map(n=>n.dataset.id);};
+  const reveal=id=>window.revealItemCard(window.state.activePaneId,id);
   await until(()=>document.querySelector('.item-card'));
   const select=document.querySelector('#sortSelect');
   assert(!select.querySelector('option[value="manual"]') && !document.querySelector('[data-sort="manual"]'),'a manual mode is still exposed');
-  for(let i=0;i<600 && document.querySelectorAll('.item-card').length<3101;i++){
+  for(let i=0;i<600 && gridIds().length<3101;i++){
     const scroller=document.querySelector('#gridScroller');
     scroller.scrollTop=scroller.scrollHeight;
     scroller.dispatchEvent(new Event('scroll'));
     await wait(20);
   }
-  await until(()=>document.querySelectorAll('.item-card').length===3101);
+  await until(()=>gridIds().length===3101);
   await wait(40);
 `;
 (async()=>{
@@ -48,8 +52,9 @@ const helpers=`
       const wait=ms=>new Promise(r=>setTimeout(r,ms));
       const until=async fn=>{for(let i=0;i<300;i++){if(fn())return;await wait(20);}throw Error('partial order timeout');};
       const assert=(x,m)=>{if(!x)throw Error(m);};
+      const gridIds=()=>{const g=document.querySelector('#itemGrid > .asset-grid');return g?._virtual?g._virtual.ids:[...document.querySelectorAll('.item-card')].map(n=>n.dataset.id);};
       await until(()=>document.querySelector('[data-id="item-1"]') && document.querySelector('#loadIndicator').classList.contains('hidden'));
-      assert(document.querySelectorAll('.item-card').length<3101,'fixture did not retain unloaded pages');
+      assert(window.state.items.length<3101,'fixture did not retain unloaded pages');
       const reorder=async (id,target)=>{
         const source=document.querySelector('[data-id="'+id+'"]'),to=document.querySelector('[data-id="'+target+'"]');
         const data=new DataTransfer(),box=to.getBoundingClientRect();
@@ -58,11 +63,11 @@ const helpers=`
         await until(()=>document.querySelector('#sortSelectLabel').textContent==='自定义顺序');await wait(40);
       };
       await reorder('item-1','item-0');
-      assert(document.querySelector('.item-card').dataset.id==='item-1','default paginated view did not reorder immediately');
+      assert(gridIds()[0]==='item-1','default paginated view did not reorder immediately');
       const select=document.querySelector('#sortSelect');select.value='name';select.dispatchEvent(new Event('change',{bubbles:true}));
-      await until(()=>document.querySelectorAll('.item-card').length>=3000 && document.querySelector('#loadIndicator').classList.contains('hidden'));
+      await until(()=>gridIds().length>=3000 && document.querySelector('#loadIndicator').classList.contains('hidden'));
       await reorder('item-2','item-1');
-      const ids=[...document.querySelectorAll('.item-card')].slice(0,3).map(node=>node.dataset.id);
+      const ids=gridIds().slice(0,3);
       assert(JSON.stringify(ids)===JSON.stringify(['item-0','item-2','item-1']),'automatic sort undid drag order or revived old custom order');
       assert(window.__nativeDragCalls===2,'normal native drag requires a modifier');
     })()`);
@@ -70,25 +75,28 @@ const helpers=`
   }
   for(const win of [first,second])await win.webContents.executeJavaScript(`(async()=>{${helpers}})()`);
   await first.webContents.executeJavaScript(`(async()=>{${helpers}
-    const from=document.querySelector('[data-id="item-3100"]'),to=document.querySelector('[data-id="item-0"]');
-    document.querySelector('[data-id="item-3099"]').dispatchEvent(new MouseEvent('click',{bubbles:true}));
+    reveal('item-3099').dispatchEvent(new MouseEvent('click',{bubbles:true}));
+    const from=reveal('item-3100');
     from.dispatchEvent(new MouseEvent('click',{bubbles:true,metaKey:true}));
     const data=new DataTransfer();
     const started=from.dispatchEvent(new DragEvent('dragstart',{bubbles:true,cancelable:true,dataTransfer:data}));
     assert(!started && window.__nativeDragCalls===1,'ordinary drag no longer starts the native file session');
+    // The first card is 3100 cards up: scrolled to (and painted) mid-drag.
+    const to=reveal('item-0');
     const rect=to.getBoundingClientRect();
     to.dispatchEvent(new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer:data,clientX:rect.left+2,clientY:rect.top+2}));
     assert(to.dataset.manualDrop==='horizontal-before','no image insertion marker');
     to.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:data,clientX:rect.left+2,clientY:rect.top+2}));
-    await until(()=>document.querySelector('.item-card').dataset.id==='item-3099');
+    await until(()=>gridIds()[0]==='item-3099');
     assert(window.__cancelDragTokens?.includes(1),'native reorder did not release the shared drag token');
-    assert(document.querySelectorAll('.item-card')[1].dataset.id==='item-3100','multi-selection lost block order');
+    assert(gridIds()[1]==='item-3100','multi-selection lost block order');
+    reveal('item-3100');
     assert(document.querySelector('[data-id="item-3100"]').classList.contains('selected'),'reorder lost selection');
     assert(!document.querySelector('.feature-dialog[open]'),'image reorder opened modal');
   })()`);
   await second.webContents.executeJavaScript(`(async()=>{${helpers}
-    await until(()=>document.querySelector('.item-card').dataset.id==='item-3099');
-    const card=document.querySelector('.item-card'),data=new DataTransfer();
+    await until(()=>gridIds()[0]==='item-3099');
+    const card=reveal(gridIds()[0]),data=new DataTransfer();
     card.dispatchEvent(new DragEvent('dragstart',{bubbles:true,cancelable:true,dataTransfer:data,altKey:true}));
     assert(window.__nativeDragCalls===1,'Option drag no longer supports native export');
     card.dispatchEvent(new DragEvent('dragend',{bubbles:true,dataTransfer:data}));
@@ -110,9 +118,9 @@ const helpers=`
   store=new ManualOrderStore(path.join(root,'state','manual-order.json'));
   const restarted=await open();
   await restarted.webContents.executeJavaScript(`(async()=>{${helpers}
-    assert(document.querySelector('.item-card').dataset.id==='item-3099','restart lost saved order');
+    assert(gridIds()[0]==='item-3099','restart lost saved order');
     select.value='default';select.dispatchEvent(new Event('change',{bubbles:true}));
-    assert(document.querySelector('.item-card').dataset.id==='item-0','default order changed Eagle data');
+    assert(gridIds()[0]==='item-0','default order changed Eagle data');
   })()`);
   if(process.env.EAGLEMV_MANUAL_SCREENSHOT){
     restarted.setSize(980,740);

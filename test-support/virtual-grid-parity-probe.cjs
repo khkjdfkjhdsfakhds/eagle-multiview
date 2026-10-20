@@ -20,6 +20,8 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-vir
     const probe = window.__virtualGrid;
     const vg = window.EagleMVVirtualGrid;
     await until(() => state.connected, 'connect');
+    // The browser's own layout: the plain grid.
+    virtualGridEnabled = false;
     const pane = activePane();
     pane.currentView = { kind: 'folder', id: 'mv-folder' };
     await refresh({ reset: true, paneId: pane.id, minimumCount: probe.items.length });
