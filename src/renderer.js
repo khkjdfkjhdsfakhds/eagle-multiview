@@ -4844,6 +4844,8 @@ function countFolders(folders) {
 // folder id, and a redraw replaces only the rows whose markup changed and adds
 // or drops only the branches that opened or closed. Rebuilding every row of a
 // fully expanded tree (~6,000 rows) took 300–500 ms per sync or toggle.
+// A remembered row is reused while the fields it shows are unchanged, so a
+// pass over a fully expanded tree (every navigation) builds no markup.
 const folderTreeRows = new Map();
 let folderTreeHead = '';
 let folderTreeLabel = null;
@@ -4851,12 +4853,20 @@ let folderTreeLibraryPath = null;
 
 function folderTreeRowHTML(folder, expanded) {
   const children = folder.children || [];
+  const active = folderInSelection(folder.id);
   const count = folderTreeCount(folder, children.length > 0 && expanded);
-  return `<button class="folder-row ${folderInSelection(folder.id) ? 'active' : ''}" data-folder-id="${escapeHTML(folder.id)}" data-folder-node-id="${escapeHTML(folder.id)}" draggable="true" data-folder-name="${escapeHTML(folder.name)}" title="${escapeHTML(folder.name)}" aria-expanded="${children.length ? String(expanded) : 'false'}">
+  const known = folderTreeRows.get(folder.id);
+  if (known && known.active === active && known.expanded === expanded && known.count === count
+    && known.childCount === children.length && known.name === folder.name && known.iconColor === folder.iconColor
+    && known.color === folder.color && known.locked === Boolean(folder.password)) return known.markup;
+  const markup = `<button class="folder-row ${active ? 'active' : ''}" data-folder-id="${escapeHTML(folder.id)}" data-folder-node-id="${escapeHTML(folder.id)}" draggable="true" data-folder-name="${escapeHTML(folder.name)}" title="${escapeHTML(folder.name)}" aria-expanded="${children.length ? String(expanded) : 'false'}">
         ${children.length ? `<span class="folder-toggle" data-toggle-folder="${escapeHTML(folder.id)}">${eagleIcon('ic-arrow-right.svg', `disclosure-icon${expanded ? ' expanded' : ''}`)}</span>` : '<span class="folder-toggle spacer"></span>'}
         <span class="folder-icon">${eagleIcon('ic-filter-item-folder.svg')}${folderColorDot(folder)}</span><span class="folder-name">${escapeHTML(folder.name)}</span>${folderLockBadge(folder)}
         ${folderCountBadge(count)}
       </button>`;
+  folderTreeRows.set(folder.id, { markup, active, expanded, count, childCount: children.length, name: folder.name,
+    iconColor: folder.iconColor, color: folder.color, locked: Boolean(folder.password) });
+  return markup;
 }
 
 function orderedTreeFolders(folders, parentId) {
@@ -4864,17 +4874,31 @@ function orderedTreeFolders(folders, parentId) {
   return window.EagleMVManualOrder.sort(folders || [], manualOrder(view, 'folders'));
 }
 
-// One level of the folder section in display order, remembering each row.
+// An open branch says how many rows it holds, so it keeps its exact height
+// while it is out of view and skipped (.folder-children in styles.css).
+function folderTreeBranchHTML({ html, rows }) {
+  return `<div class="folder-children" style="--folder-rows:${rows}">${html}</div>`;
+}
+
+function setFolderBranchRows(box, rows) {
+  const style = `--folder-rows:${rows}`;
+  if (box.getAttribute('style') !== style) box.setAttribute('style', style);
+}
+
+// One level of the folder section in display order, and how many rows it draws.
 function folderTreeNodesHTML(folders, parentId = null) {
-  return orderedTreeFolders(folders, parentId).map(folder => {
+  let rows = 0;
+  const html = orderedTreeFolders(folders, parentId).map(folder => {
     const expanded = state.expandedFolders.has(folder.id);
     const row = folderTreeRowHTML(folder, expanded);
-    folderTreeRows.set(folder.id, row);
+    const branch = folder.children?.length && expanded ? folderTreeNodesHTML(folder.children, folder.id) : null;
+    rows += 1 + (branch?.rows || 0);
     return `<div class="folder-node">
       ${row}
-      ${folder.children?.length && expanded ? `<div class="folder-children">${folderTreeNodesHTML(folder.children, folder.id)}</div>` : ''}
+      ${branch ? folderTreeBranchHTML(branch) : ''}
     </div>`;
   }).join('');
+  return { html, rows };
 }
 
 function folderTreeMarkupElement(markup) {
@@ -4885,6 +4909,7 @@ function folderTreeMarkupElement(markup) {
 
 // Brings one level (the .folder-node elements of `container` after `after`)
 // in line with the folders it should show; nodes still wanted are kept.
+// Returns the rows the level now draws.
 function reconcileFolderTreeLevel(container, after, folders, parentId) {
   const ordered = orderedTreeFolders(folders, parentId);
   const wanted = new Set(ordered.map(folder => folder.id));
@@ -4896,27 +4921,37 @@ function reconcileFolderTreeLevel(container, after, folders, parentId) {
     else node.remove();
   }
   let cursor = after ? after.nextElementSibling : container.firstElementChild;
+  let rows = 0;
   for (const folder of ordered) {
     let node = existing.get(folder.id);
     existing.delete(folder.id);
-    if (node) reconcileFolderTreeNode(node, folder);
-    else node = folderTreeMarkupElement(folderTreeNodesHTML([folder], parentId));
+    if (node) rows += reconcileFolderTreeNode(node, folder);
+    else {
+      const built = folderTreeNodesHTML([folder], parentId);
+      node = folderTreeMarkupElement(built.html);
+      rows += built.rows;
+    }
     if (node === cursor) cursor = cursor.nextElementSibling;
     else container.insertBefore(node, cursor);
   }
+  return rows;
 }
 
 function reconcileFolderTreeNode(node, folder) {
   const expanded = state.expandedFolders.has(folder.id);
+  const drawn = folderTreeRows.get(folder.id)?.markup;
   const markup = folderTreeRowHTML(folder, expanded);
-  if (folderTreeRows.get(folder.id) !== markup) {
-    node.firstElementChild.replaceWith(folderTreeMarkupElement(markup));
-    folderTreeRows.set(folder.id, markup);
-  }
+  if (drawn !== markup) node.firstElementChild.replaceWith(folderTreeMarkupElement(markup));
   const box = node.lastElementChild?.classList.contains('folder-children') ? node.lastElementChild : null;
-  if (!(folder.children?.length && expanded)) { box?.remove(); return; }
-  if (box) reconcileFolderTreeLevel(box, null, folder.children, folder.id);
-  else node.insertAdjacentHTML('beforeend', `<div class="folder-children">${folderTreeNodesHTML(folder.children, folder.id)}</div>`);
+  if (!(folder.children?.length && expanded)) { box?.remove(); return 1; }
+  if (box) {
+    const rows = reconcileFolderTreeLevel(box, null, folder.children, folder.id);
+    setFolderBranchRows(box, rows);
+    return 1 + rows;
+  }
+  const branch = folderTreeNodesHTML(folder.children, folder.id);
+  node.insertAdjacentHTML('beforeend', folderTreeBranchHTML(branch));
+  return 1 + branch.rows;
 }
 
 function renderFolderTree() {
@@ -4934,9 +4969,11 @@ function renderFolderTree() {
         <span class="folder-icon smart">${uiIcon('smart')}</span><span class="folder-name">${escapeHTML(folder.name)}</span>
         ${folderCountBadge(folder.imageCount)}
       </button>
-      ${children.length && expanded ? `<div class="folder-children">${smartFolderHTML(children)}</div>` : ''}
+      ${children.length && expanded ? folderTreeBranchHTML({ html: smartFolderHTML(children), rows: smartFolderRows(children) }) : ''}
     </div>`;
   }).join('');
+  const smartFolderRows = folders => (folders || []).reduce((rows, folder) => rows + 1
+    + (folder.children?.length && state.expandedFolders.has(folder.id) ? smartFolderRows(folder.children) : 0), 0);
   const smartHTML = smartFolderHTML(state.library.smartFolders || []);
   const quickEntries = quickAccessEntries();
   const quickHTML = quickEntries.map(folder => folder.quickType === 'smart'
@@ -4972,7 +5009,7 @@ function renderFolderTree() {
   }
   // First draw, or another library: build the whole tree at once.
   folderTreeRows.clear();
-  tree.innerHTML = `${head}<div class="folder-section-label">${label}</div>${folderTreeNodesHTML(state.library.folders)}
+  tree.innerHTML = `${head}<div class="folder-section-label">${label}</div>${folderTreeNodesHTML(state.library.folders).html}
     `;
   folderTreeLabel = [...tree.querySelectorAll(':scope > .folder-section-label')].at(-1);
   folderTreeHead = head;

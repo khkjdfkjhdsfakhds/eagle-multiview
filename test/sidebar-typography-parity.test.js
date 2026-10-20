@@ -85,3 +85,14 @@ test('grid cards have fixed name and meta lines, as Eagle counts them as constan
   // At the smallest thumbnails a list row is as tall as its name.
   assert.ok(styles.includes('.asset-grid.list .card-name { height: 16.5px; line-height: 16.5px; }'));
 });
+
+// Perf 14: the sidebar never sizes from the tree, and an open branch out of
+// view is skipped at its exact height (rows × the row height).
+test('folder tree is contained and skips open branches out of view', () => {
+  assert.match(rule('.sidebar'), /contain: size;/);
+  assert.match(rule('.folder-tree'), /--folder-row-height: 26px;/);
+  const branch = rule('.folder-tree .folder-children');
+  assert.match(branch, /content-visibility: auto;/);
+  assert.match(branch, /contain-intrinsic-height: calc\(var\(--folder-rows, 0\) \* var\(--folder-row-height, 26px\)\);/);
+  assert.ok(styles.includes('.folder-tree .folder-children:has(:focus-visible, [data-manual-drop]) { content-visibility: visible; }'));
+});

@@ -21,12 +21,16 @@ async function run() {
     const html = () => tree.innerHTML.replace(/>\\s+</g, '><').trim();
     const checks = [];
     // Compares the in-place tree with a from-scratch build of the same state.
+    // Every open branch states the rows it holds (its skipped height, perf 14).
+    const counted = () => [...tree.querySelectorAll('.folder-children')].every(box =>
+      box.style.getPropertyValue('--folder-rows').trim() === String(box.querySelectorAll('.folder-row').length));
     const same = label => {
+      const incrementalCounted = counted();
       const incremental = html();
       tree.innerHTML = '';
       renderFolderTree();
       const full = html();
-      checks.push({ label, equal: incremental === full, rows: tree.querySelectorAll('.folder-row').length });
+      checks.push({ label, equal: incremental === full, counted: incrementalCounted && counted(), rows: tree.querySelectorAll('.folder-row').length });
     };
     const row = id => tree.querySelector('.folder-node > .folder-row[data-folder-node-id="' + id + '"]');
     const kept = (refs) => refs.every(([id, element]) => element.isConnected && row(id) === element);

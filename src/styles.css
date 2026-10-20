@@ -815,6 +815,11 @@ body.sidebar-hidden .sidebar, body.inspector-hidden .inspector { display: none; 
 .sidebar, .inspector { min-width: 0; min-height: 0; background: var(--panel); }
 .sidebar {
   grid-column: 1;
+  /* Its size comes from the workspace grid, never from the folder tree. Without
+     this every layout of the content panel measured the whole tree (a fully
+     expanded one is ~6,000 rows), so each read after a write took 60-100 ms.
+     Size containment only: the library popover inside is position:fixed. */
+  contain: size;
   overflow-x: hidden;
   overflow-y: auto;
   padding: 0 8px 22px;
@@ -822,7 +827,8 @@ body.sidebar-hidden .sidebar, body.inspector-hidden .inspector { display: none; 
 }
 .content-panel { grid-column: 2; }
 .inspector { grid-column: 3; }
-.folder-tree { padding: 4px 0 18px; }
+/* --folder-row-height is .folder-row's height, for the skipped-branch size. */
+.folder-tree { --folder-row-height: 26px; padding: 4px 0 18px; }
 .folder-row {
   position: relative;
   width: 100%;
@@ -900,6 +906,17 @@ body.sidebar-hidden .sidebar, body.inspector-hidden .inspector { display: none; 
   padding-left: 7px;
   border-left: 1px solid rgba(247, 248, 248, .11);
 }
+.folder-tree .folder-children {
+  /* An open branch out of view is neither styled nor laid out, like Eagle's
+     virtualised sidebar list. Rows are a fixed height and each branch carries
+     its row count (--folder-rows), so its skipped height is exact and scroll
+     positions and the scrollbar never jump. */
+  content-visibility: auto;
+  contain-intrinsic-height: calc(var(--folder-rows, 0) * var(--folder-row-height, 26px));
+}
+/* Paint containment would clip a row's drop line or focus ring at the branch
+   edge; the branch holding one is always on screen anyway. */
+.folder-tree .folder-children:has(:focus-visible, [data-manual-drop]) { content-visibility: visible; }
 .folder-children > .folder-node::before {
   content: "";
   position: absolute;
@@ -3231,6 +3248,7 @@ body.web-client .content-pane .heading-path-row .breadcrumb button { max-width: 
   /* The desktop sidebar matches Eagle's 26px rows, which is too tight for a
      finger; the tree connector follows the row's vertical centre. */
   .folder-row { height: 40px; }
+  .folder-tree { --folder-row-height: 40px; }
   .folder-children > .folder-node::before { top: 20px; }
   /* Below ~12px text stops being comfortably readable on a phone or tablet,
      so the desktop's 9-11px secondary text is raised to that floor here. */

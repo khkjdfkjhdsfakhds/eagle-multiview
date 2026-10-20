@@ -12,6 +12,7 @@ test('folder tree updates in place and matches a full rebuild after every change
   assert.ok(line, `missing folder tree result: ${stdout}`);
   const result = JSON.parse(line.slice('EAGLEMV_FOLDER_TREE '.length));
   for (const check of result.checks) assert.ok(check.equal, `${check.label}: in-place tree differs from a full rebuild`);
+  for (const check of result.checks) assert.ok(check.counted, `${check.label}: an open branch's --folder-rows is not its row count`);
   assert.deepEqual(result.checks.map(check => check.label), ['initial', 'expand all', 'collapse one', 'collapse and reopen nested', 'sync', 'navigate', 'manual order', 'smart toggle', 'collapse all', 'chained']);
   assert.ok(result.checks[1].rows > 100, 'expand all shows every folder');
   assert.deepEqual(result.closed, { keptOthers: true, childrenGone: true, expanded: 'false', count: '33' }, 'closing shows the subtree total and keeps other rows');
