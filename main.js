@@ -14,6 +14,7 @@ const eagleOrder = require('./src/eagle-order');
 const { indexedFolder } = require('./src/folder-index');
 const { buildIdentity } = require('./lib/app-identity');
 const { ThumbnailOperations } = require('./lib/thumbnail-operations');
+const { ThumbnailPaths, fileExists } = require('./lib/thumbnail-path');
 const { fileInDirectory } = require('./lib/item-paths');
 const { createSiteImportService } = require('./lib/site-import');
 const { SiteImportSessions } = require('./lib/site-import-session');
@@ -102,8 +103,12 @@ const windowRouter = createWindowRouter({
   resolveEagleWindowState: () => resolveEagleWindowState(client)
 });
 const windows = new Set();
-const thumbnailCache = new Map();
-const THUMBNAIL_CACHE_LIMIT = 20000;
+const thumbnailCache = new ThumbnailPaths({
+  limit: 20000,
+  libraryPath: () => hub.library?.path || null,
+  getItem: id => hub.itemCache.get(id),
+  apiPath: id => client.thumbnailPath(id)
+});
 const convertedDragIconCache = new Map();
 const metadataCache = new Map();
 const duplicateIndex = new DuplicateIndex();
@@ -1692,25 +1697,14 @@ async function resolveMediaURL(kind, id) {
     if (!source) return null;
     try {
       const filePath = fileURLToPath(source.replaceAll('&amp;', '&'));
-      return fs.existsSync(filePath) ? pathToFileURL(filePath).toString() : null;
+      return await fileExists(filePath) ? pathToFileURL(filePath).toString() : null;
     } catch {
       return null;
     }
   }
   if (kind === 'thumb') {
-    let filePath = thumbnailCache.get(id);
-    if (filePath) {
-      // Least-recently-used order: a hit moves to the back (B4-11).
-      thumbnailCache.delete(id);
-      thumbnailCache.set(id, filePath);
-    } else {
-      filePath = await client.thumbnailPath(id);
-      if (filePath) {
-        thumbnailCache.set(id, filePath);
-        if (thumbnailCache.size > THUMBNAIL_CACHE_LIMIT) thumbnailCache.delete(thumbnailCache.keys().next().value);
-      }
-    }
-    return filePath && fs.existsSync(filePath) ? pathToFileURL(filePath).toString() : null;
+    const filePath = await thumbnailCache.resolve(id);
+    return filePath ? pathToFileURL(filePath).toString() : null;
   }
   if (kind === 'preview') {
     // High-res stand-in for originals Chromium cannot decode (PSD/TIFF/HEIC):
