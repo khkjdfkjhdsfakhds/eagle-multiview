@@ -13,11 +13,13 @@ test('preview up and down follow the source grid geometry', () => {
     renderer.indexOf('function previewDirectionalItemId(key)'),
     renderer.indexOf('// --- Preview view options')
   );
-  assert.ok(helper.includes("querySelector(`#itemGrid .item-card[data-id=\"${CSS.escape(state.previewId)}\"]`)"),
+  // The open item's card is found in the active source grid, painted or not
+  // (a virtual grid knows where it is from its layout).
+  assert.ok(helper.includes('itemCardBox(paneId, state.previewId)'),
     'the open item is located in the active source grid');
-  assert.ok(helper.includes("querySelectorAll('#itemGrid .item-card')"),
+  assert.ok(helper.includes('gridCardBoxes(paneId, { around: current, folders: false })'),
     'folders are excluded because preview navigation moves only between items');
-  assert.ok(helper.includes('directionalCard(cards, current, key)?.dataset.id'),
+  assert.ok(helper.includes('directionalBox(gridCardBoxes(paneId, { around: current, folders: false }), current, key)?.id'),
     'vertical preview navigation shares the grid spatial-neighbour rule');
   assert.ok(helper.includes("if (!nextId && key === 'ArrowDown' && state.hasMore)"),
     'moving down can load the next page before retrying');
@@ -38,12 +40,12 @@ test('plain preview arrows route horizontal and vertical movement separately', (
 
 test('grid and preview use one directional-card ranking rule', () => {
   const ranking = renderer.slice(
-    renderer.indexOf('function directionalCard(cards, current, key)'),
-    renderer.indexOf('function moveCardFocus(key)')
+    renderer.indexOf('function directionalBox(boxes, current, key)'),
+    renderer.indexOf('function gridCardBoxes(')
   );
   assert.ok(ranking.includes("key === 'ArrowLeft' || key === 'ArrowUp' ? -1 : 1"));
-  assert.ok(ranking.includes('Math.abs(a.primary) + a.secondary * 2'),
+  assert.ok(ranking.includes('Math.abs(primary) + secondary * 2'),
     'nearby candidates in the requested direction are ranked by primary and cross-axis distance');
-  assert.ok(renderer.includes('directionalCard(cards, current, key) || current'),
+  assert.ok(renderer.includes('directionalBox(gridCardBoxes(paneId, { around: current }), current, key) || current'),
     'ordinary grid keyboard movement uses the same rule');
 });

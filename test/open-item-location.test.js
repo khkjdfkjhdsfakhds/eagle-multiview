@@ -57,8 +57,12 @@ test('openItemLocation handles all view targets, clears search, and selects item
   assert.ok(fnBody.includes("targetView = { kind: 'folder', id: folder.id, name: folder.name }"), 'handles Folder view target');
   assert.ok(fnBody.includes('if (folder.password)'), 'protects encrypted folders');
   assert.ok(fnBody.includes('createQuery()'), 'clears filters and search keyword upon navigation');
-  assert.ok(fnBody.includes('card.scrollIntoView('), 'scrolls selected card into view');
-  assert.ok(fnBody.includes('card.focus('), 'focuses selected card');
+  // revealItemCard paints the card first in a virtual grid, then scrolls
+  // it into view and focuses it.
+  assert.ok(fnBody.includes('revealItemCard(pane.id, id, { focus: true })'), 'scrolls selected card into view and focuses it');
+  const reveal = renderer.slice(renderer.indexOf('function revealItemCard('), renderer.indexOf('const EAGLE_GRID_RECYCLE_THRESHOLD'));
+  assert.ok(reveal.includes('card.scrollIntoView('), 'scrolls selected card into view');
+  assert.ok(reveal.includes('card.focus('), 'focuses selected card');
   // Deep items: locate on the host first, load only that far, and report
   // positions past the load cap instead of stalling the page.
   assert.ok(!fnBody.includes('pageLimit'), 'no blind page-by-page search');

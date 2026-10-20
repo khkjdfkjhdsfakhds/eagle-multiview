@@ -644,6 +644,8 @@ function bindTouchLongPress(element, { selector, ignore, onLongPress }) {
       startY: event.clientY,
       timer: setTimeout(() => {
         press = null;
+        // A virtual grid may have recycled the card meanwhile (a re-render).
+        if (!target.isConnected) return;
         touchLongPressActive = true;
         onLongPress(target, point);
       }, TOUCH_LONG_PRESS_MS)
@@ -1744,6 +1746,9 @@ function attachManualDrag() {
       ctx.mixedPinned=ids.some(id=>itemIsPinned(itemById(id))!==ctx.pinned);
       state.draggingItemIds=ids;state.dragSourcePaneId=ctx.paneId;
       state.internalDrag={active:true,ids,sourceFolderId:ctx.parentId,sourceFolderIds:paneFolderScope(paneById(ctx.paneId),ctx.parentId),sourcePaneId:ctx.paneId,sourceWindowId:state.windowId,libraryPath:ctx.libraryPath};
+      // A web (HTML5) drag ends at its source card: keep it out of the virtual
+      // grid's recycling until clearDragUI, as the plain item drag does.
+      if (!hasCapability('nativeDrag')) node.closest('.asset-grid.virtual')?._virtual?.pinned.set(ctx.id, node);
       return ids;
     },
     submit: async (source,target,position) => {
@@ -3077,18 +3082,116 @@ function focusSelectedCard() {
   return selectedFolder || selectedItem || null;
 }
 
-function directionalCard(cards, current, key) {
+// The nearest box (folder or asset card) from `current` in an arrow key's
+// direction: the smallest distance along it plus twice the offset across it.
+function directionalBox(boxes, current, key) {
   if (!current) return null;
-  const origin = current.getBoundingClientRect();
   const horizontal = key === 'ArrowLeft' || key === 'ArrowRight';
   const direction = key === 'ArrowLeft' || key === 'ArrowUp' ? -1 : 1;
-  return cards.filter(card => card !== current).map(card => {
-    const box = card.getBoundingClientRect();
-    const primary = horizontal ? box.left - origin.left : box.top - origin.top;
-    const secondary = horizontal ? Math.abs(box.top - origin.top) : Math.abs(box.left - origin.left);
-    return { card, primary, secondary };
-  }).filter(candidate => Math.sign(candidate.primary) === direction)
-    .sort((a, b) => (Math.abs(a.primary) + a.secondary * 2) - (Math.abs(b.primary) + b.secondary * 2))[0]?.card || null;
+  let best = null;
+  let bestScore = Infinity;
+  for (const box of boxes) {
+    if (box.kind === current.kind && box.id === current.id) continue;
+    const primary = horizontal ? box.left - current.left : box.top - current.top;
+    if (Math.sign(primary) !== direction) continue;
+    const secondary = horizontal ? Math.abs(box.top - current.top) : Math.abs(box.left - current.left);
+    const score = Math.abs(primary) + secondary * 2;
+    if (score < bestScore) { best = box; bestScore = score; }
+  }
+  return best;
+}
+
+// Boxes of a pane's cards in its scroller's content coordinates: the folder
+// cards and, in a virtual grid, every loaded item from the computed layout
+// (painted or not) — only those within a few viewports of `around` when
+// given, which is all an arrow key can reach.
+function gridCardBoxes(paneId, { around = null, folders = true } = {}) {
+  const root = paneRoot(paneId);
+  const scroller = root?.querySelector('#gridScroller');
+  if (!scroller) return [];
+  const view = scroller.getBoundingClientRect();
+  const boxOf = (card, kind, id) => {
+    const rect = card.getBoundingClientRect();
+    return { kind, id, left: rect.left - view.left + scroller.scrollLeft, top: rect.top - view.top + scroller.scrollTop, width: rect.width, height: rect.height };
+  };
+  const boxes = folders ? [...root.querySelectorAll('#itemGrid .folder-card')].map(card => boxOf(card, 'folder', card.dataset.openFolder)) : [];
+  const grid = root.querySelector('#itemGrid > .asset-grid.virtual');
+  const virtual = grid?._virtual;
+  if (!virtual?.layout) {
+    for (const card of root.querySelectorAll('#itemGrid .item-card')) boxes.push(boxOf(card, 'item', card.dataset.id));
+    return boxes;
+  }
+  const { layout, ids } = virtual;
+  const origin = grid.getBoundingClientRect();
+  const left = origin.left - view.left + scroller.scrollLeft;
+  const top = origin.top - view.top + scroller.scrollTop + virtual.shift;
+  let [start, end] = [0, layout.count];
+  if (around) {
+    const reach = scroller.clientHeight * 3 + around.height;
+    [start, end] = virtualGridAPI.range(layout, around.top - top - reach, around.top - top + reach);
+  }
+  for (let index = start; index < end; index += 1) {
+    boxes.push({ kind: 'item', id: ids[index], left: left + layout.left[index], top: top + layout.top[index], width: layout.width[index], height: layout.height[index] });
+  }
+  return boxes;
+}
+
+// The box of one item's card, painted or not (see gridCardBoxes).
+function itemCardBox(paneId, id) {
+  const grid = paneQuery(paneId, '#itemGrid > .asset-grid.virtual');
+  const virtual = grid?._virtual;
+  const index = virtual?.layout ? virtualItemIndex(virtual, id) : undefined;
+  const scroller = paneQuery(paneId, '#gridScroller');
+  if (index === undefined) {
+    const card = paneQuery(paneId, `#itemGrid .item-card[data-id="${CSS.escape(id)}"]`);
+    if (!card || !scroller) return null;
+    const view = scroller.getBoundingClientRect();
+    const rect = card.getBoundingClientRect();
+    return { kind: 'item', id, left: rect.left - view.left + scroller.scrollLeft, top: rect.top - view.top + scroller.scrollTop, width: rect.width, height: rect.height };
+  }
+  const view = scroller.getBoundingClientRect();
+  const origin = grid.getBoundingClientRect();
+  const { layout } = virtual;
+  return {
+    kind: 'item', id,
+    left: origin.left - view.left + scroller.scrollLeft + layout.left[index],
+    top: origin.top - view.top + scroller.scrollTop + virtual.shift + layout.top[index],
+    width: layout.width[index], height: layout.height[index]
+  };
+}
+
+// The card the arrow keys move from, as a box: the focused card when it is
+// one of several selected, else the selected folder card or the one selected
+// item (whose card a virtual grid may not have painted).
+function selectedCardBox(paneId = state.activePaneId) {
+  const card = focusSelectedCard();
+  if (card) {
+    if (card.classList.contains('folder-card')) return gridCardBoxes(paneId).find(box => box.kind === 'folder' && box.id === card.dataset.openFolder) || null;
+    return itemCardBox(paneId, card.dataset.id);
+  }
+  if (state.selectedFolderCard || state.selected.size !== 1) return null;
+  return itemCardBox(paneId, [...state.selected][0]);
+}
+
+// Scrolls an item's card into view and returns it, painting it first in a
+// virtual grid (where it may not be in the DOM); null when it is not shown.
+function revealItemCard(paneId, id, { block = 'nearest', focus = false } = {}) {
+  const card = revealVirtualCard(paneId, id, { block }) || paneQuery(paneId, `#itemGrid .item-card[data-id="${CSS.escape(id)}"]`);
+  if (!card) return null;
+  if (focus) card.focus({ preventScroll: true });
+  card.scrollIntoView({ block, inline: 'nearest' });
+  return card;
+}
+
+// Eagle's InfiniteGrid recycles cards about 2000px out of view, and its
+// ↑/↓ (selectUp/selectDown) move from the selected card's element: with
+// that card recycled they do nothing.
+const EAGLE_GRID_RECYCLE_THRESHOLD = 2000;
+function recycledInEagle(paneId, box) {
+  const scroller = paneQuery(paneId, '#gridScroller');
+  if (!box || !scroller || !paneQuery(paneId, '#itemGrid > .asset-grid.virtual')) return false;
+  return box.top + box.height < scroller.scrollTop - EAGLE_GRID_RECYCLE_THRESHOLD
+    || box.top > scroller.scrollTop + scroller.clientHeight + EAGLE_GRID_RECYCLE_THRESHOLD;
 }
 
 function stepSelectionByKey(direction) {
@@ -3098,27 +3201,45 @@ function stepSelectionByKey(direction) {
   state.selected = selected;
   updateCardSelectionStyles();
   renderInspector();
-  if (edgeId) requestAnimationFrame(() => {
-    const card = paneRoot()?.querySelector(`.item-card[data-id="${CSS.escape(edgeId)}"]`);
-    card?.focus({ preventScroll: true });
-    card?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  });
+  const paneId = state.activePaneId;
+  if (edgeId) requestAnimationFrame(() => revealItemCard(paneId, edgeId, { focus: true }));
   return true;
 }
 
 function moveCardFocus(key) {
-  const cards = [...(paneRoot()?.querySelectorAll('#itemGrid .folder-card, #itemGrid .item-card') || [])];
-  if (!cards.length) return;
-  const current = focusSelectedCard();
-  let next = current || ((key === 'ArrowLeft' || key === 'ArrowUp') ? cards.at(-1) : cards[0]);
-  if (current) next = directionalCard(cards, current, key) || current;
-  if (next.classList.contains('folder-card')) selectFolderCard(next.dataset.openFolder);
-  else selectItem(next.dataset.id);
+  const paneId = state.activePaneId;
+  const root = paneRoot(paneId);
+  const current = selectedCardBox(paneId);
+  const back = key === 'ArrowLeft' || key === 'ArrowUp';
+  let next = null;
+  if (current) {
+    if ((key === 'ArrowUp' || key === 'ArrowDown') && current.kind === 'item' && recycledInEagle(paneId, current)) return;
+    next = directionalBox(gridCardBoxes(paneId, { around: current }), current, key) || current;
+  } else {
+    // Nothing to move from: the last card for ←/↑, the first for →/↓.
+    const folderCards = [...(root?.querySelectorAll('#itemGrid .folder-card') || [])];
+    const ids = virtualPaneIds(paneId) || [...(root?.querySelectorAll('#itemGrid .item-card') || [])].map(card => card.dataset.id);
+    if (back) next = ids.length ? { kind: 'item', id: ids.at(-1) } : folderCards.length ? { kind: 'folder', id: folderCards.at(-1).dataset.openFolder } : null;
+    else next = folderCards.length ? { kind: 'folder', id: folderCards[0].dataset.openFolder } : ids.length ? { kind: 'item', id: ids[0] } : null;
+  }
+  if (!next) return;
+  if (next.kind === 'folder') selectFolderCard(next.id);
+  else selectItem(next.id);
   requestAnimationFrame(() => {
+    if (next.kind === 'item' && state.activePaneId === paneId && state.selected.has(next.id)) {
+      revealItemCard(paneId, next.id, { focus: true });
+      return;
+    }
     const target = focusSelectedCard();
     target?.focus({ preventScroll: true });
     target?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   });
+}
+
+// Every loaded item of a pane's virtual grid in grid order, or null.
+function virtualPaneIds(paneId) {
+  const virtual = paneQuery(paneId, '#itemGrid > .asset-grid.virtual')?._virtual;
+  return virtual?.layout ? virtual.ids : null;
 }
 
 function folderCoverURL(folderId) {
@@ -4146,11 +4267,18 @@ function layoutVirtualGrid(grid, items = grid._virtual.items) {
   const count = items.length;
   const ids = new Array(count);
   const aspects = new Float64Array(count);
+  const previousItems = virtual.items;
   const previousIds = virtual.ids;
   const previousAspects = virtual.aspects;
   let from = count;
   for (let index = 0; index < count; index += 1) {
     const item = items[index];
+    // The same item object in the same place: nothing to recompute.
+    if (previousItems[index] === item && previousIds.length > index) {
+      ids[index] = previousIds[index];
+      aspects[index] = previousAspects[index];
+      continue;
+    }
     ids[index] = item.id;
     aspects[index] = Math.round(itemThumbnailAspect(item) * 10000) / 10000;
     if (from === count && (previousIds[index] !== ids[index] || previousAspects?.[index] !== aspects[index])) from = index;
@@ -7456,8 +7584,7 @@ function followPreviewInGrid(id, ownsResult) {
   }
   requestAnimationFrame(() => {
     if (!ownsResult()) return;
-    const card = paneRoot(pane.id)?.querySelector(`.item-card[data-id="${CSS.escape(id)}"]`);
-    card?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    revealItemCard(pane.id, id);
     pane.scrollTop = paneQuery(pane.id, '#gridScroller')?.scrollTop || 0;
     if (state.activePaneId === pane.id) updateScrollUI();
   });
@@ -7631,9 +7758,7 @@ function closePreview({ commitSelection = true, skipDiscard = false, syncBroadca
     }
     requestAnimationFrame(() => {
       if (!wasActive || state.activePaneId !== paneId) return;
-      const card = paneRoot(paneId)?.querySelector(`.item-card[data-id="${CSS.escape(finalId)}"]`);
-      card?.focus({ preventScroll: true });
-      card?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      revealItemCard(paneId, finalId, { focus: true });
       updateScrollUI();
     });
   }
@@ -7685,10 +7810,10 @@ async function movePreview(delta, { fromSlideshow = false } = {}) {
 }
 
 function previewDirectionalItemId(key) {
-  const root = paneRoot();
-  const current = root?.querySelector(`#itemGrid .item-card[data-id="${CSS.escape(state.previewId)}"]`);
-  const cards = [...(root?.querySelectorAll('#itemGrid .item-card') || [])];
-  return directionalCard(cards, current, key)?.dataset.id || null;
+  const paneId = state.activePaneId;
+  const current = state.previewId ? itemCardBox(paneId, state.previewId) : null;
+  if (!current) return null;
+  return directionalBox(gridCardBoxes(paneId, { around: current, folders: false }), current, key)?.id || null;
 }
 
 async function movePreviewVertically(key) {
@@ -8887,11 +9012,8 @@ async function revealInPane(context, targetPaneId) {
   requestAnimationFrame(() => {
     if (!stillCurrent() || state.activePaneId !== target.id) return;
     const firstId = [...target.selected][0];
-    const card = firstId && paneRoot(target.id)?.querySelector('.item-card[data-id="' + CSS.escape(firstId) + '"]');
-    if (card) {
-      card.scrollIntoView({ block: 'nearest' });
-      card.focus({ preventScroll: true });
-    } else {
+    const card = firstId && revealItemCard(target.id, firstId, { focus: true });
+    if (!card) {
       paneRoot(target.id)?.scrollIntoView({ block: 'nearest' });
     }
   });
@@ -8987,10 +9109,8 @@ async function openItemLocation(id, folderId = null, { paneId = state.activePane
     saveSessionState();
     requestAnimationFrame(() => {
       if (!stillCurrent() || state.activePaneId !== pane.id) return;
-      const card = paneRoot(pane.id)?.querySelector('.item-card[data-id="' + CSS.escape(id) + '"]');
+      const card = revealItemCard(pane.id, id, { focus: true });
       if (card) {
-        card.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-        card.focus({ preventScroll: true });
         pane.scrollTop = paneQuery(pane.id, '#gridScroller')?.scrollTop || 0;
         if (state.activePaneId === pane.id) updateScrollUI();
       }
@@ -10809,8 +10929,18 @@ function scrollGridByKey(key) {
 function showFolderAssignmentPicker(ids = selectedActionIds(), { anchor = null, keepSelection = false, action = 'add-folder' } = {}) {
   const uniqueIds = [...new Set(ids || [])].filter(Boolean);
   if (!uniqueIds.length) return false;
-  const card = anchor || paneRoot()?.querySelector(`.item-card[data-id="${CSS.escape(uniqueIds[0])}"]`);
-  const rect = card?.getBoundingClientRect();
+  // The first selected card, painted or not (a virtual grid knows where it is).
+  let rect = anchor?.getBoundingClientRect();
+  if (!anchor) {
+    const box = itemCardBox(state.activePaneId, uniqueIds[0]);
+    const scroller = $('#gridScroller');
+    if (box && scroller) {
+      const view = scroller.getBoundingClientRect();
+      const left = view.left + box.left - scroller.scrollLeft;
+      const top = view.top + box.top - scroller.scrollTop;
+      rect = { left, top, width: box.width, height: box.height, bottom: top + box.height };
+    }
+  }
   const x = rect ? rect.left + (anchor ? 0 : Math.min(rect.width, 34)) : Math.round(window.innerWidth / 2 - 147);
   const y = rect ? Math.min(rect.bottom + 6, window.innerHeight - 180) : Math.round(window.innerHeight / 2 - 180);
   showContextMenuAt(x, y, {
@@ -10893,6 +11023,14 @@ function resetDragState() {
 
 function clearDragUI() {
   const token = state.internalDrag?.token || null;
+  // Let a pinned drag source go; out of range, it leaves on the next paint.
+  for (const grid of document.querySelectorAll('.asset-grid.virtual')) {
+    const virtual = grid._virtual;
+    if (!virtual?.pinned.size) continue;
+    virtual.pinned.clear();
+    virtual.start = -1;
+    requestAnimationFrame(() => withActivePane(virtual.paneId, () => paintVirtualGrid(grid)));
+  }
   resetDragState();
   if (token) window.eagleMV.cancelDrag?.(token);
 }
@@ -10991,7 +11129,7 @@ function selectSuccessor(pane, successor, ids) {
   if (state.activePaneId === pane.id) {
     updateCardSelectionStyles();
     renderInspector();
-    requestAnimationFrame(() => paneRoot(pane.id)?.querySelector(`.item-card[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
+    requestAnimationFrame(() => revealItemCard(pane.id, id));
   }
   return true;
 }
@@ -11479,9 +11617,26 @@ function bindMarqueeSelection(paneId, scroller) {
   // Measured in the same scroller-content frame as the pointer: offsetLeft
   // and offsetTop would be relative to the 瀑布流 grid, whose cards are
   // placed inside it.
-  const cardRects = () => {
+  // A virtual grid hit-tests every loaded card from the computed layout,
+  // painted or not (only the rows the marquee spans can be hit).
+  const cardRects = marquee => {
     const cards = [];
     const box = scroller.getBoundingClientRect();
+    const grid = scroller.querySelector('#itemGrid > .asset-grid.virtual');
+    const virtual = grid?._virtual;
+    if (virtual?.layout) {
+      const origin = grid.getBoundingClientRect();
+      const x = origin.left - box.left + scroller.scrollLeft;
+      const y = origin.top - box.top + scroller.scrollTop + virtual.shift;
+      const { layout, ids } = virtual;
+      const [start, end] = virtualGridAPI.range(layout, marquee.top - y, marquee.bottom - y);
+      for (let index = start; index < end; index += 1) {
+        const left = x + layout.left[index];
+        const top = y + layout.top[index];
+        cards.push({ id: ids[index], left, top, right: left + layout.width[index], bottom: top + layout.height[index] });
+      }
+      return cards;
+    }
     for (const card of scroller.querySelectorAll('#itemGrid .item-card')) {
       const rect = card.getBoundingClientRect();
       const left = rect.left - box.left + scroller.scrollLeft;
@@ -11501,7 +11656,7 @@ function bindMarqueeSelection(paneId, scroller) {
     session.rectEl.style.top = `${rect.top}px`;
     session.rectEl.style.width = `${rect.right - rect.left}px`;
     session.rectEl.style.height = `${rect.bottom - rect.top}px`;
-    const next = marqueeCombineSelection(session.base, marqueeHitIds(rect, cardRects()), session.additive);
+    const next = marqueeCombineSelection(session.base, marqueeHitIds(rect, cardRects(rect)), session.additive);
     if (marqueeSameSelection(next, state.selected)) return;
     state.selected = next;
     state.selectedFolderCard = null;
@@ -12039,6 +12194,9 @@ function bindPaneEvents(paneId) {
       // and carries the ids for in-page drops (folder cards, panes, the tree).
       event.dataTransfer.setData(window.EagleMVDragDrop.ITEM_TYPE, JSON.stringify(ids));
       event.dataTransfer.effectAllowed = 'copyMove';
+      // Its dragend fires at the source card: a virtual grid must not recycle
+      // it while the drag scrolls the grid, or the end would never arrive.
+      card.closest('.asset-grid.virtual')?._virtual?.pinned.set(card.dataset.id, card);
     }
     state.draggingItemIds = ids;
     state.dragSourcePaneId = paneId;
