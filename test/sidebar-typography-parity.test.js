@@ -73,4 +73,13 @@ test('touch layouts get finger-sized rows and a 12px text floor', () => {
   assert.match(touch, /\.folder-row \{ height: 40px; \}/);
   assert.match(touch, /\.folder-children > \.folder-node::before \{ top: 20px; \}/);
   assert.match(touch, /\.card-meta, \.folder-meta, \.folder-count[^{]*\{ font-size: 12px; \}/);
+  // The larger touch meta text keeps a fixed line box too.
+  assert.match(touch, /\.card-meta \{ height: 14px; line-height: 14px; \}/);
+});
+
+test('grid cards have fixed name and meta lines, as Eagle counts them as constants', () => {
+  // Whatever font a name falls back to (CJK, emoji), and an empty meta line,
+  // every card has the same chrome around its thumbnail.
+  assert.ok(styles.includes(':is(.asset-grid.justified, .asset-grid.grid, .asset-grid.waterfall) .card-name { height: 16.5px; line-height: 16.5px; }'));
+  assert.ok(styles.includes(':is(.asset-grid.justified, .asset-grid.grid, .asset-grid.waterfall) .card-meta { height: 13px; line-height: 13px; }'));
 });

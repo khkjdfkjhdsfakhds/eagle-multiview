@@ -1909,6 +1909,13 @@ body.hide-card-ext .card-ext,
 body.hide-card-ext-label .format-badge,
 body.hide-card-annotation .annotation-badge { display: none; }
 .card-meta { margin: 0 4px 4px; overflow: hidden; color: rgba(248, 249, 251, .6); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+/* Fixed name and meta lines, as Eagle's DOMRenderer.updateSize counts them
+   as constants: a CJK, emoji or other fallback-font name, or an empty meta
+   line (no tags, no rating), no longer changes a card's height, so cards can
+   be laid out from their sizes alone. The name keeps the CJK line box, the
+   meta line the Latin one (its default, 尺寸, is digits). */
+:is(.asset-grid.justified, .asset-grid.grid, .asset-grid.waterfall) .card-name { height: 16.5px; line-height: 16.5px; }
+:is(.asset-grid.justified, .asset-grid.grid, .asset-grid.waterfall) .card-meta { height: 13px; line-height: 13px; }
 /* 瀑布流：同原版逐行排列，每张卡片放进最短的一列（D-10）。位置、列宽和
    容器高度由 renderer 的 layoutWaterfall 计算（src/waterfall-layout.js）。 */
 .asset-grid.waterfall {
@@ -3223,6 +3230,7 @@ body.web-client .content-pane .heading-path-row .breadcrumb button { max-width: 
   .tm-nav, .tm-tag, .tm-search, .tm-sort, .small-action, .stale-banner, .comment-text { font-size: 12px; }
   .tag-color-row { font-size: 12px !important; }
   .folder-meta { line-height: 16px; }
+  :is(.asset-grid.justified, .asset-grid.grid, .asset-grid.waterfall) .card-meta { height: 14px; line-height: 14px; }
   .statusbar { font-size: 11px; }
 }
 /* Context menus become bottom sheets on narrow screens: a 294px panel whose
