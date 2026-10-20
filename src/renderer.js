@@ -4073,10 +4073,12 @@ function renderGrid({ preserveScroll = true } = {}) {
     return;
   }
   const orderedItems = sortedItems();
-  // Load complete metadata for a global order, but keep thumbnail DOM work
-  // scroll-driven in large libraries instead of creating tens of thousands
-  // of image elements as soon as the background sort backfill finishes.
-  const items = state.sort === 'manual' ? orderedItems.slice(0, activePane()?.manualRenderLimit || SORT_FETCH_CAP) : orderedItems;
+  // Load complete metadata for a global order. The plain grid keeps its
+  // thumbnail DOM work scroll-driven in large libraries instead of creating
+  // tens of thousands of image elements once the manual-order backfill
+  // finishes; the virtual grid only ever paints the rows near the viewport,
+  // so it shows every loaded item (perf item 13).
+  const items = state.sort === 'manual' && !virtualGridEnabled ? orderedItems.slice(0, activePane()?.manualRenderLimit || SORT_FETCH_CAP) : orderedItems;
   const folders = visibleChildFolders();
   const emptyState = $('#emptyState');
   emptyState.style.display = '';
@@ -5366,7 +5368,7 @@ function selectItem(id, additive = false, range = false) {
     state.selected.add(id);
     state.selectionAnchor = id;
   }
-  if (state.sort === 'manual') {
+  if (state.sort === 'manual' && !virtualGridEnabled) {
     const index=sortedItems().findIndex(item=>item.id===id);
     if (index >= (activePane().manualRenderLimit || SORT_FETCH_CAP)) {
       activePane().manualRenderLimit=index+1;
@@ -7578,7 +7580,7 @@ function followPreviewInGrid(id, ownsResult) {
   if (state.selected.size && (state.selected.size !== 1 || !state.selected.has(id))) {
     state.selectedFolderCard = null;
     state.selected = new Set([id]);
-    if (state.sort === 'manual') {
+    if (state.sort === 'manual' && !virtualGridEnabled) {
       const index = sortedItems().findIndex(item => item.id === id);
       if (index >= (pane.manualRenderLimit || SORT_FETCH_CAP)) {
         pane.manualRenderLimit = index + 1;
@@ -9002,7 +9004,7 @@ async function revealInPane(context, targetPaneId) {
     const available = new Set(target.items.map(item => item.id));
     target.selected = new Set(context.ids.filter(id => available.has(id)));
     withActivePane(target.id, () => {
-      if (target.sort === 'manual') {
+      if (target.sort === 'manual' && !virtualGridEnabled) {
         const selectedEnd = sortedItems().reduce((end, item, index) => target.selected.has(item.id) ? index + 1 : end, 0);
         if (selectedEnd > (target.manualRenderLimit || SORT_FETCH_CAP)) {
           target.manualRenderLimit = selectedEnd;
@@ -9102,7 +9104,7 @@ async function openItemLocation(id, folderId = null, { paneId = state.activePane
     pane.selectedFolderCard = null;
     pane.selected = new Set([id]);
     withActivePane(pane.id, () => {
-      if (pane.sort === 'manual') {
+      if (pane.sort === 'manual' && !virtualGridEnabled) {
         const selectedEnd = sortedItems().reduce((end, item, index) => pane.selected.has(item.id) ? index + 1 : end, 0);
         if (selectedEnd > (pane.manualRenderLimit || SORT_FETCH_CAP)) {
           pane.manualRenderLimit = selectedEnd;
@@ -12322,7 +12324,7 @@ function bindPaneEvents(paneId) {
     const virtualGrid = element.querySelector('#itemGrid > .asset-grid.virtual');
     if (virtualGrid) withActivePane(paneId, () => paintVirtualGrid(virtualGrid));
     if (state.activePaneId === paneId) updateScrollUI();
-    if (pane.sort==='manual' && pane.items.length>(pane.manualRenderLimit || SORT_FETCH_CAP) && element.scrollTop+element.clientHeight>element.scrollHeight-500) {
+    if (!virtualGridEnabled && pane.sort==='manual' && pane.items.length>(pane.manualRenderLimit || SORT_FETCH_CAP) && element.scrollTop+element.clientHeight>element.scrollHeight-500) {
       pane.manualRenderLimit=(pane.manualRenderLimit || SORT_FETCH_CAP)+state.pageSize;
       withActivePane(paneId,()=>renderGrid({preserveScroll:true}));
     }
