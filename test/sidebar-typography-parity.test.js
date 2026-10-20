@@ -82,4 +82,6 @@ test('grid cards have fixed name and meta lines, as Eagle counts them as constan
   // every card has the same chrome around its thumbnail.
   assert.ok(styles.includes(':is(.asset-grid.justified, .asset-grid.grid, .asset-grid.waterfall) .card-name { height: 16.5px; line-height: 16.5px; }'));
   assert.ok(styles.includes(':is(.asset-grid.justified, .asset-grid.grid, .asset-grid.waterfall) .card-meta { height: 13px; line-height: 13px; }'));
+  // At the smallest thumbnails a list row is as tall as its name.
+  assert.ok(styles.includes('.asset-grid.list .card-name { height: 16.5px; line-height: 16.5px; }'));
 });

@@ -1915,6 +1915,8 @@ body.hide-card-annotation .annotation-badge { display: none; }
    be laid out from their sizes alone. The name keeps the CJK line box, the
    meta line the Latin one (its default, 尺寸, is digits). */
 :is(.asset-grid.justified, .asset-grid.grid, .asset-grid.waterfall) .card-name { height: 16.5px; line-height: 16.5px; }
+/* A list row is as tall as its thumbnail, or at the smallest sizes its name. */
+.asset-grid.list .card-name { height: 16.5px; line-height: 16.5px; }
 :is(.asset-grid.justified, .asset-grid.grid, .asset-grid.waterfall) .card-meta { height: 13px; line-height: 13px; }
 /* 瀑布流：同原版逐行排列，每张卡片放进最短的一列（D-10）。位置、列宽和
    容器高度由 renderer 的 layoutWaterfall 计算（src/waterfall-layout.js）。 */
