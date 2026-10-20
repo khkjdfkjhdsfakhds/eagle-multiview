@@ -2010,38 +2010,58 @@ async function copyItemFiles(ids) {
   return { count: copied.length, missing: resolved.length - copied.length };
 }
 
-function convertedMacDragIcon(id, filePath) {
-  if (process.platform !== 'darwin' || !filePath) return nativeImage.createEmpty();
-  let cacheKey;
+// Drag icons. startDrag must run inside the renderer's drag gesture, so the
+// icon has to be at hand by then. Eagle's _thumbnail.png files are often WebP,
+// which nativeImage cannot read but macOS sips can; the renderer asks for the
+// icon on pointerdown (item:prepare-drag-icon) and sips converts the
+// thumbnail in a child process meanwhile. The original file is never decoded
+// in the gesture: a 30 MB image took 135-207 ms of the main process.
+function dragIconKey(filePath) {
   try {
     const stat = fs.statSync(filePath);
-    cacheKey = `${filePath}\0${stat.size}\0${stat.mtimeMs}`;
+    return `${filePath}\0${stat.size}\0${stat.mtimeMs}`;
   } catch {
-    return nativeImage.createEmpty();
+    return null;
   }
-  const cached = convertedDragIconCache.get(cacheKey);
-  if (cached && !cached.isEmpty()) {
-    convertedDragIconCache.delete(cacheKey);
-    convertedDragIconCache.set(cacheKey, cached);
-    return cached;
-  }
+}
 
+function rememberDragIcon(cacheKey, image) {
+  convertedDragIconCache.delete(cacheKey);
+  convertedDragIconCache.set(cacheKey, image);
+  while (convertedDragIconCache.size > 128) {
+    convertedDragIconCache.delete(convertedDragIconCache.keys().next().value);
+  }
+  return image;
+}
+
+function cachedDragIcon(cacheKey) {
+  const cached = cacheKey && convertedDragIconCache.get(cacheKey);
+  return cached && !cached.isEmpty() ? rememberDragIcon(cacheKey, cached) : null;
+}
+
+function dragIconTemporaryPath(id) {
   const safeId = String(id || 'item').replace(/[^a-zA-Z0-9_-]/g, '_');
-  const temporaryPath = path.join(os.tmpdir(), `eaglemv-drag-${process.pid}-${safeId}-${process.hrtime.bigint()}.png`);
+  return path.join(os.tmpdir(), `eaglemv-drag-${process.pid}-${safeId}-${process.hrtime.bigint()}.png`);
+}
+
+const SIPS_DRAG_ICON_ARGS = ['-s', 'format', 'png', '-Z', '96'];
+
+function convertedMacDragIcon(id, filePath) {
+  if (process.platform !== 'darwin' || !filePath) return nativeImage.createEmpty();
+  const cacheKey = dragIconKey(filePath);
+  if (!cacheKey) return nativeImage.createEmpty();
+  const cached = cachedDragIcon(cacheKey);
+  if (cached) return cached;
+  const temporaryPath = dragIconTemporaryPath(id);
   try {
-    const result = spawnSync('/usr/bin/sips', ['-s', 'format', 'png', '-Z', '96', filePath, '--out', temporaryPath], {
+    const result = spawnSync('/usr/bin/sips', [...SIPS_DRAG_ICON_ARGS, filePath, '--out', temporaryPath], {
       stdio: 'ignore',
       timeout: 1500,
       windowsHide: true
     });
     if (result.status !== 0) return nativeImage.createEmpty();
     const converted = nativeImage.createFromPath(temporaryPath);
-    if (converted.isEmpty()) return converted;
-    convertedDragIconCache.set(cacheKey, converted);
-    while (convertedDragIconCache.size > 128) {
-      convertedDragIconCache.delete(convertedDragIconCache.keys().next().value);
-    }
-    return converted;
+    return converted.isEmpty() ? converted : rememberDragIcon(cacheKey, converted);
   } catch {
     return nativeImage.createEmpty();
   } finally {
@@ -2049,17 +2069,42 @@ function convertedMacDragIcon(id, filePath) {
   }
 }
 
-function dragIcon(id, filePath) {
-  const candidates = [thumbnailCache.get(id), filePath];
-  for (const candidate of candidates) {
-    if (!candidate) continue;
-    const image = nativeImage.createFromPath(candidate);
+const preparingDragIcons = new Map();
+function prepareDragIcon(id) {
+  if (process.platform !== 'darwin' || typeof id !== 'string' || !id || preparingDragIcons.has(id)) return null;
+  const work = (async () => {
+    const thumbnail = await thumbnailCache.resolve(id).catch(() => null);
+    const cacheKey = thumbnail && dragIconKey(thumbnail);
+    if (!cacheKey || cachedDragIcon(cacheKey)) return;
+    // A PNG or JPEG thumbnail decodes at once at drag time; only the rest need sips.
+    if (!nativeImage.createFromPath(thumbnail).isEmpty()) return;
+    const temporaryPath = dragIconTemporaryPath(id);
+    try {
+      await new Promise(resolve => {
+        const child = spawn('/usr/bin/sips', [...SIPS_DRAG_ICON_ARGS, thumbnail, '--out', temporaryPath], { stdio: 'ignore', windowsHide: true });
+        const timer = setTimeout(() => child.kill(), 3000);
+        child.on('error', resolve);
+        child.on('exit', () => { clearTimeout(timer); resolve(); });
+      });
+      const converted = nativeImage.createFromPath(temporaryPath);
+      if (!converted.isEmpty()) rememberDragIcon(cacheKey, converted);
+    } finally {
+      fs.promises.unlink(temporaryPath).catch(() => {});
+    }
+  })().catch(() => {}).finally(() => preparingDragIcons.delete(id));
+  preparingDragIcons.set(id, work);
+  return work;
+}
+
+function dragIcon(id) {
+  const thumbnail = thumbnailCache.get(id);
+  if (thumbnail) {
+    const prepared = cachedDragIcon(dragIconKey(thumbnail));
+    if (prepared) return prepared;
+    const image = nativeImage.createFromPath(thumbnail);
     if (!image.isEmpty()) return image.resize({ width: 96, height: 96, quality: 'good' });
-  }
-  // nativeImage does not decode Eagle's WebP thumbnails, while macOS sips does.
-  // Convert synchronously so startDrag still begins inside the renderer drag gesture.
-  for (const candidate of candidates) {
-    const converted = convertedMacDragIcon(id, candidate);
+    // Not prepared in time: sips on the small thumbnail only.
+    const converted = convertedMacDragIcon(id, thumbnail);
     if (!converted.isEmpty()) return converted;
   }
   const fallback = nativeImage.createFromPath(path.join(__dirname, 'src', 'brand-icon.png'));
@@ -2218,7 +2263,7 @@ const HOST_ONLY_CHANNELS = new Set([
   'items:import-folders:plan', 'items:import-folders:run',
   'item:show-in-finder', 'item:open-default', 'items:export', 'items:open-other',
   'items:share', 'clipboard:write-files', 'clipboard:write-text', 'shell:open-external',
-  'item:start-drag', 'item:cancel-drag', 'window:new', 'window:initial-state',
+  'item:start-drag', 'item:prepare-drag-icon', 'item:cancel-drag', 'window:new', 'window:initial-state',
   'window:focus', 'window:is-fullscreen', 'window:confirm-close', 'window:cancel-close',
   'window:defer-close',
   'item:file-url', 'web-access:get', 'web-access:set', 'web-access:reset-key', 'menu:state'
@@ -3049,6 +3094,7 @@ function setupIPC() {
     await shell.openExternal(url);
     return true;
   });
+  onRPC('item:prepare-drag-icon', (_event, id) => { prepareDragIcon(id); });
   onRPC('item:start-drag', (event, data) => {
     const payload = Array.isArray(data) ? { ids: data } : (data || {});
     const uniqueIds = [...new Set(payload.ids || [])];
@@ -3081,7 +3127,7 @@ function setupIPC() {
       libraryPath: payload.libraryPath || hub.library?.path || null
     });
     try {
-      event.sender.startDrag({ file: files[0], files, icon: dragIcon(uniqueIds[0], files[0]) });
+      event.sender.startDrag({ file: files[0], files, icon: dragIcon(uniqueIds[0]) });
       event.returnValue = { ok: true, count: files.length, missing: uniqueIds.length - files.length };
       event.sender.send('item:drag-finished', { ok: true, count: files.length, missing: uniqueIds.length - files.length });
     } catch (error) {

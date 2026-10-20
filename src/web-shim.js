@@ -672,6 +672,8 @@
     // No native drag session in a browser: the renderer keeps the default
     // HTML5 drag alive and we only mirror main's drag-state bookkeeping so
     // in-page drops (folder cards, panes, the tree) behave identically.
+    // No native drag session in a browser, so no drag icon to make.
+    prepareDragIcon: () => {},
     startDrag: data => {
       const payload = Array.isArray(data) ? { ids: data } : data || {};
       const token = ++dragToken;

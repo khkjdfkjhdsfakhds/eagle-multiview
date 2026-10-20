@@ -204,6 +204,27 @@ test('native drag converts an unsupported macOS thumbnail before using the app i
   assert.ok(handler.indexOf('convertedMacDragIcon(') < handler.indexOf("brand-icon.png"));
 });
 
+// Perf item 14 (D): the icon is made before the gesture (sips in a child
+// process on pointerdown); in the gesture only the thumbnail is used, never
+// the original file (a 30 MB image took 135-207 ms of the main process).
+test('the native drag icon is prepared on pointerdown and never decodes the original in the gesture', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const dragStart = source.indexOf('function dragIcon(');
+  const handler = source.slice(dragStart, source.indexOf('\n}\n', dragStart));
+  assert.ok(handler.startsWith('function dragIcon(id) {'), 'the icon takes no original file path');
+  assert.ok(handler.includes('cachedDragIcon(dragIconKey(thumbnail))'), 'a prepared icon is used first');
+  assert.ok(!/filePath|cachedItemFilePath/.test(handler));
+  assert.ok(source.includes("icon: dragIcon(uniqueIds[0])"));
+  const prepareStart = source.indexOf('function prepareDragIcon(');
+  const prepare = source.slice(prepareStart, source.indexOf('\n}\n', prepareStart));
+  assert.ok(prepare.includes("spawn('/usr/bin/sips'") && !prepare.includes('spawnSync'), 'preparing never blocks the main process');
+  assert.ok(source.includes("onRPC('item:prepare-drag-icon', (_event, id) => { prepareDragIcon(id); });"));
+  const preload = fs.readFileSync(path.join(__dirname, '..', 'preload.js'), 'utf8');
+  assert.ok(preload.includes("prepareDragIcon: id => ipcRenderer.send('item:prepare-drag-icon', id),"));
+  const renderer = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer.js'), 'utf8');
+  assert.ok(renderer.includes('window.eagleMV.prepareDragIcon?.('), 'the grid asks for the icon before a drag starts');
+});
+
 test('folder drops keep every queued mutation inside the library where the drag began', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer.js'), 'utf8');
   for (const functionName of ['addItemsToFolder', 'handlePaneItemDrop']) {

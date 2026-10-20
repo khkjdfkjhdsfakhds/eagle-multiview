@@ -108,6 +108,7 @@ contextBridge.exposeInMainWorld('eagleMV', {
   copyText: text => ipcRenderer.invoke('clipboard:write-text', String(text || '')),
   logError: entry => ipcRenderer.send('log:renderer-error', entry),
   openExternal: url => ipcRenderer.invoke('shell:open-external', String(url || '')),
+  prepareDragIcon: id => ipcRenderer.send('item:prepare-drag-icon', id),
   startDrag: data => ipcRenderer.send('item:start-drag', data),
   cancelDrag: token => ipcRenderer.send('item:cancel-drag', token),
   getPins: data => ipcRenderer.invoke('pins:get', data),

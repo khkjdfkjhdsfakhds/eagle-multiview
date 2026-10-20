@@ -12349,6 +12349,16 @@ function bindPaneEvents(paneId) {
     });
   });
   const itemGrid = query('#itemGrid');
+  // A drag may follow: the host makes the drag icon of the item it will show
+  // (the first selected, or this card once the press selects it) now, outside
+  // the drag gesture.
+  itemGrid.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || event.pointerType !== 'mouse') return;
+    const card = event.target.closest('.item-card');
+    if (!card?.dataset.id) return;
+    const selected = paneById(paneId)?.selected;
+    window.eagleMV.prepareDragIcon?.(selected?.has(card.dataset.id) ? selected.values().next().value : card.dataset.id);
+  });
   itemGrid.addEventListener('dragstart', event => {
     if (!activatePane(paneId)) {
       event.preventDefault();
