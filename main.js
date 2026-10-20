@@ -1787,8 +1787,8 @@ async function importWithDuplicateDecision({ paths: filePaths, folderId, library
   filePaths = prepared.paths;
   // The index is invalidated by Eagle-originated hub changes.  Keeping a
   // warm snapshot here avoids rescanning every metadata.json file before
-  // each import while preserving exact duplicate checks after external
-  // Eagle activity.
+  // each import. The check follows Eagle's own rules (getHashID fields and
+  // the first 4,096,000 bytes), so large files are never read whole.
   const duplicates = await liveDuplicateImports(
     await findDuplicateImports({ paths: filePaths, libraryPath, index: duplicateIndex, includeDeleted: true }),
     libraryPath

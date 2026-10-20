@@ -58,12 +58,12 @@ test('DA-11: deep and unreadable subtrees are reported separately from the file 
 });
 
 test('DA-10: deleted matches are excluded so use-existing can only resolve active items', async t => {
-  const root = await fixture(t), input = path.join(root, 'input.txt'); await fs.writeFile(input, 'same');
+  const root = await fixture(t), input = path.join(root, 'input.png'); await fs.writeFile(input, 'same');
   const libraryPath = path.join(root, 'synthetic-store');
   for (const [id, isDeleted] of [['A-trash', true], ['B-live', false]]) {
     const dir = path.join(libraryPath, 'images', `${id}.info`); await fs.mkdir(dir, { recursive: true });
-    await fs.writeFile(path.join(dir, 'item.txt'), 'same');
-    await fs.writeFile(path.join(dir, 'metadata.json'), JSON.stringify({ id, name: 'item', ext: 'txt', size: 4, isDeleted }));
+    await fs.writeFile(path.join(dir, 'item.png'), 'same');
+    await fs.writeFile(path.join(dir, 'metadata.json'), JSON.stringify({ id, name: 'item', ext: 'png', size: 4, isDeleted }));
   }
   const result = await findDuplicateImports({ paths: [input], libraryPath });
   assert.deepEqual(result.map(item => item.id), ['B-live']);

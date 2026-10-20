@@ -13,7 +13,7 @@ for (const entry of ['clipboard', 'directory', 'external-change']) test(`${entry
   const directory = path.join(root, 'incoming');
   await fs.mkdir(directory);
   await fs.mkdir(path.join(libraryPath, 'images'), { recursive: true });
-  const file = path.join(directory, 'copy.txt');
+  const file = path.join(directory, 'copy.png');
   await fs.writeFile(file, 'duplicate fixture');
   const main = loadMain(root, { clipboard: { read: () => file, readText: () => file, availableFormats: () => [] } });
   main.hub.library = { path: libraryPath, folders: [] };
@@ -34,8 +34,8 @@ for (const entry of ['clipboard', 'directory', 'external-change']) test(`${entry
   }
   const existing = path.join(libraryPath, 'images', 'existing.info');
   await fs.mkdir(existing);
-  await fs.copyFile(file, path.join(existing, 'original.txt'));
-  await fs.writeFile(path.join(existing, 'metadata.json'), JSON.stringify({ id: 'existing', name: 'original', ext: 'txt', size: 17 }));
+  await fs.copyFile(file, path.join(existing, 'original.png'));
+  await fs.writeFile(path.join(existing, 'metadata.json'), JSON.stringify({ id: 'existing', name: 'original', ext: 'png', size: 17 }));
   const result = entry === 'clipboard'
     ? await main.rpcRegistry.get('items:import-clipboard')(event, payload)
     : await main.rpcRegistry.get('items:import')(event, { ...payload, paths: entry === 'directory' ? [directory] : [file] });
