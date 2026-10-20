@@ -1,7 +1,7 @@
 'use strict';
 // Perf item 13, step 3, in a real renderer: the interactions that used to
 // find cards in the DOM work from the computed layout in a virtual grid —
-// arrow keys (and the same target as the flex grid), ⇧-arrows, preview ↑/↓,
+// arrow keys (and the same target as the plain grid, in all four layouts), ⇧-arrows, preview ↑/↓,
 // box selection over rows never painted, revealing a far card, the folder
 // picker's anchor, and a web drag whose source card scrolls out of range.
 const { app, BrowserWindow } = require('electron');
@@ -58,11 +58,15 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-vir
       }
       return found;
     };
-    const flexTargets = targets(false);
-    const virtualTargets = targets(true);
-    out.sameTargets = flexTargets.filter((id, k) => id === virtualTargets[k]).length;
-    out.targetCount = flexTargets.length;
-    out.mismatch = flexTargets.map((id, k) => id === virtualTargets[k] ? null : [k, id, virtualTargets[k]]).filter(Boolean).slice(0, 5);
+    out.sameTargets = 0; out.targetCount = 0; out.mismatch = [];
+    for (const mode of ['grid', 'waterfall', 'list', 'justified']) {
+      setPaneViewMode(mode);
+      const flexTargets = targets(false);
+      const virtualTargets = targets(true);
+      out.sameTargets += flexTargets.filter((id, k) => id === virtualTargets[k]).length;
+      out.targetCount += flexTargets.length;
+      out.mismatch.push(...flexTargets.map((id, k) => id === virtualTargets[k] ? null : [mode, k, id, virtualTargets[k]]).filter(Boolean).slice(0, 3));
+    }
     await frame();
     // 2. Arrow keys reveal and focus the card they move to.
     await scroll(0);

@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 
-test('virtual grid: a small DOM window placed by the computed layout, through scrolling, paging, changes and relayouts', { timeout: 90000 }, async () => {
+test('virtual grid: a small DOM window placed by the computed layout in all four layouts, through scrolling, paging, changes and relayouts', { timeout: 90000 }, async () => {
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   const { stdout } = await promisify(execFile)(require('../test-support/electron-binary.cjs'), ['--disable-logging', require.resolve('../test-support/virtual-grid-probe.cjs')], { env, timeout: 85000, maxBuffer: 4 * 1024 * 1024 });
@@ -47,6 +47,15 @@ test('virtual grid: a small DOM window placed by the computed layout, through sc
   assert.equal(out.grid.virtual, true);
   window('网格', out.grid, { contiguous: false });
   window('hidden pane shown again', out.shown, { contiguous: false });
+  // 瀑布流 and 列表 put every card and row where their own layouts do.
+  for (const mode of ['waterfall', 'list']) {
+    assert.equal(out.modes[mode].virtual, true, `${mode} is virtual`);
+    assert.ok(out.modes[mode].off < 0.05, `${mode}: ${out.modes[mode].off}px from the plain layout`);
+    window(mode, out.modes[mode]);
+  }
+  assert.equal(out.modes.list.header, true, 'the list keeps its column header');
+  assert.equal(out.modes.list.columns, true, 'every row has its columns');
+  assert.equal(out.modes.list.tagShown, true, 'a changed row shows its new tags');
   assert.equal(out.compressed.compressed, true);
   assert.equal(out.compressed.height, 20000);
   assert.equal(out.compressed.lastVisible, true, 'the compressed range reaches the last card');

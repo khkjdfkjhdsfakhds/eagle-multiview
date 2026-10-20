@@ -2055,6 +2055,8 @@ body.list-hide-added .list-col-added { display: none !important; }
   .list-col-size { display: none !important; }
 }
 .asset-grid.list .item-card:hover { transform: none; }
+/* A virtual 列表 places its rows itself (perf item 13). */
+.asset-grid.list.virtual { display: block; }
 .asset-grid.list .thumb-wrap {
   width: calc(var(--thumb) * 0.25);
   height: calc(var(--thumb) * 0.25);

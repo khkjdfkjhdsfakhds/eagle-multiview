@@ -163,7 +163,7 @@ let waterfallFrame = 0;
 // Pane and window resizes, the inspector opening, a split appearing.
 const waterfallResize = typeof ResizeObserver === 'function' ? new ResizeObserver(entries => {
   for (const entry of entries) {
-    const grid = entry.target.querySelector(':scope > .asset-grid.waterfall');
+    const grid = entry.target.querySelector(':scope > .asset-grid.waterfall:not(.virtual)');
     if (grid && grid.clientWidth !== grid._waterfall?.width) layoutWaterfall(grid);
     // A virtual grid lays out again for a new width, and paints more or
     // fewer cards for a taller or shorter viewport (the scroller is observed).
@@ -178,7 +178,7 @@ const waterfallResize = typeof ResizeObserver === 'function' ? new ResizeObserve
 // DOM, placed from geometry computed from the item sizes (src/virtual-grid.js),
 // as Eagle's InfiniteGrid recycles the cards far out of view.
 const virtualGridAPI = window.EagleMVVirtualGrid;
-const VIRTUAL_GRID_MODES = new Set(['justified', 'grid']);
+const VIRTUAL_GRID_MODES = new Set(['justified', 'grid', 'waterfall', 'list']);
 // Cards are kept this far beyond each edge of the viewport, at least one
 // viewport, so a fast scroll or a fling never shows an empty row.
 const VIRTUAL_GRID_BUFFER_MIN = 800;
@@ -4173,7 +4173,7 @@ function applyCardDisplayClasses() {
 // reshuffled every card whenever a lazy-load page arrived. An append continues
 // from the column heights the earlier cards left, so those never move.
 function layoutWaterfall(grid, { append = false } = {}) {
-  if (!grid?.classList.contains('waterfall')) return;
+  if (!grid?.classList.contains('waterfall') || grid.classList.contains('virtual')) return;
   const width = grid.clientWidth;
   // A hidden pane has no width; the resize observer lays it out once shown.
   if (!width) { grid._waterfall = null; return; }
@@ -4199,7 +4199,7 @@ function scheduleWaterfallRelayout() {
   if (waterfallFrame || typeof requestAnimationFrame !== 'function') return;
   waterfallFrame = requestAnimationFrame(() => {
     waterfallFrame = 0;
-    for (const grid of document.querySelectorAll('.asset-grid.waterfall')) layoutWaterfall(grid);
+    for (const grid of document.querySelectorAll('.asset-grid.waterfall:not(.virtual)')) layoutWaterfall(grid);
     for (const grid of document.querySelectorAll('.asset-grid.virtual')) relayoutVirtualGrid(grid);
   });
 }
@@ -4300,6 +4300,8 @@ function layoutVirtualGrid(grid, items = grid._virtual.items) {
   const chrome = measureVirtualCard(grid, items[0], mode);
   const previous = virtual.layout;
   virtual.layout = mode === 'grid' ? virtualGridAPI.grid(count, { width, thumb, chrome })
+    : mode === 'waterfall' ? virtualGridAPI.waterfall(aspects, { width, thumb, chrome }, previous, from)
+    : mode === 'list' ? virtualGridAPI.list(count, { width, rowHeight: chrome })
     : virtualGridAPI.justified(aspects, { width, thumb, chrome }, previous, from);
   const height = virtual.layout.contentHeight;
   virtual.compressed = height > virtualGridMaxHeight;

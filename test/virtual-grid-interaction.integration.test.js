@@ -13,8 +13,9 @@ test('virtual grid: arrow keys, preview ↑/↓, box selection, reveal, picker a
   const line = stdout.split('\n').find(entry => entry.startsWith('EAGLEMV_VIRTUAL_INTERACTION '));
   assert.ok(line, `missing probe result: ${stdout}`);
   const out = JSON.parse(line.slice('EAGLEMV_VIRTUAL_INTERACTION '.length));
-  // Arrow keys and preview ↑/↓ reach the same card as in the flex grid.
-  assert.equal(out.targetCount, 24 * 6);
+  // Arrow keys and preview ↑/↓ reach the same card as in the plain grid,
+  // in all four layouts.
+  assert.equal(out.targetCount, 4 * 24 * 6);
   assert.equal(out.sameTargets, out.targetCount, `different targets: ${JSON.stringify(out.mismatch)}`);
   assert.deepEqual(out.downTwelve, { id: out.downTwelve.id, visible: true, focused: true, notFirst: true });
   assert.deepEqual(out.nearOffscreen, { moved: true, visible: true }, 'within Eagle\'s recycle threshold ↓ moves and scrolls back');

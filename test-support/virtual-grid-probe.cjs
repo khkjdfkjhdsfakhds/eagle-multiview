@@ -129,6 +129,41 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-vir
     content.style.display = '';
     await frame(); await frame();
     out.shown = { width: grid()._virtual.width, ...check() };
+    // 11. 瀑布流 and 列表: the cards and rows where their own layouts put
+    // them (layoutWaterfall, the flex column), the list header and columns kept.
+    content.style.flex = ''; content.style.width = '';
+    applyThumbnailSize(168, { persist: false });
+    out.modes = {};
+    for (const mode of ['waterfall', 'list']) {
+      setPaneViewMode(mode);
+      virtualGridEnabled = false;
+      $('#itemGrid')._gridPrefix = null;
+      renderGrid({ preserveScroll: false });
+      await frame();
+      const plainBox = grid().getBoundingClientRect();
+      const plain = [...grid().children].map(card => { const r = card.getBoundingClientRect(); return [r.left - plainBox.left, r.top - plainBox.top, r.width, r.height]; });
+      virtualGridEnabled = true;
+      $('#itemGrid')._gridPrefix = null;
+      renderGrid({ preserveScroll: false });
+      await frame();
+      const layout = grid()._virtual.layout;
+      let off = 0;
+      plain.forEach(([left, top, width, height], i) => { off = Math.max(off, Math.abs(left - layout.left[i]), Math.abs(top - layout.top[i]), Math.abs(width - layout.width[i]), Math.abs(height - layout.height[i])); });
+      await scroll(scroller.scrollHeight / 2);
+      const entry = { virtual: grid().classList.contains('virtual') && grid().classList.contains(mode), off: +off.toFixed(3), ...check() };
+      if (mode === 'list') {
+        entry.header = Boolean(document.querySelector('#itemGrid .list-header'));
+        entry.columns = [...grid().children].every(card => card.querySelector('.list-col-resolution'));
+        const row = grid().children[3];
+        const id = row.dataset.id;
+        const at = pane.items.findIndex(item => item.id === id);
+        const tagged = { ...pane.items[at], tags: ['新标签'] };
+        pane.items[at] = tagged; pane.itemMap.set(id, tagged);
+        renderGrid({ preserveScroll: true });
+        entry.tagShown = grid().querySelector('.item-card[data-id="' + id + '"] .list-col-tags')?.textContent.includes('新标签');
+      }
+      out.modes[mode] = entry;
+    }
     // 10. A layout taller than a box can be: the scroll range is compressed
     // and still reaches the first and the last card.
     setPaneViewMode('justified');
