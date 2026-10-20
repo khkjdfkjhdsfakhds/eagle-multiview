@@ -187,6 +187,10 @@ const mediaURL = (kind, id) => {
   const version = kind === 'thumb' ? Math.max(thumbnailRevisions.get(id) || 0, allThumbnailsRevision) : 0;
   return window.eagleMV.mediaURL(kind, id) + (version ? `?v=${version}` : '');
 };
+// A reset refresh re-reads the loaded range in pages this big, this many at a
+// time (the hub caps a page at 500).
+const RESTORE_PAGE_LIMIT = 500;
+const RESTORE_PAGE_CONCURRENCY = 4;
 // Host-bound entry points (Finder, native drag, host dialogs…) check this
 // table; the web shim serves the same keys with false so they hide cleanly.
 const caps = window.eagleMV.capabilities || {};
@@ -3955,23 +3959,39 @@ function renderGrid({ preserveScroll = true } = {}) {
   // unchanged, append only the tail. This keeps a 3000-card grid from being
   // rebuilt on every page and preserves focus/hover state while scrolling.
   const grid = itemGrid.querySelector('.asset-grid');
-  const appended = preserveScroll && grid && itemGrid._gridPrefix === gridPrefixHTML &&
-    grid.className === `asset-grid${viewModeClass}`.trim()
+  const sameFrame = Boolean(preserveScroll && grid && itemGrid._gridPrefix === gridPrefixHTML &&
+    grid.className === `asset-grid${viewModeClass}`.trim());
+  const appended = sameFrame
     ? appendableTailCount([...grid.children].map(card => card.dataset.id), items)
     : -1;
   if (appended > 0) {
     const renderedCount = items.length - appended;
-    grid.insertAdjacentHTML('beforeend', items.slice(renderedCount).map(itemCardMarkup).join(''));
-    hydrateGridCards([...grid.children].slice(renderedCount));
+    const markups = items.slice(renderedCount).map(item => itemCardMarkup(item, false));
+    grid.insertAdjacentHTML('beforeend', markups.join(''));
+    const fresh = [...grid.children].slice(renderedCount);
+    adoptCardMarkups(fresh, markups);
+    hydrateGridCards(fresh);
     layoutWaterfall(grid, { append: true });
     state.scrollTop = scrollTop;
     if (updateSharedFooter) updateScrollUI();
     scheduleVisibleItemWatch();
     return;
   }
-  const itemSection = items.length ? `${headingHTML}${listHeaderHTML}<div class="asset-grid${viewModeClass}">${items.map(itemCardMarkup).join('')}</div>` : '';
+  // Same frame, changed cards (another window's edit, a re-query that came
+  // back mostly the same): rebuild only the cards whose markup changed and
+  // keep the rest with their loaded <img>, instead of the whole grid.
+  if (sameFrame && items.length && reconcileGridCards(grid, items)) {
+    state.scrollTop = scrollTop;
+    scroller.scrollTop = scrollTop;
+    if (updateSharedFooter) updateScrollUI();
+    scheduleVisibleItemWatch();
+    return;
+  }
+  const markups = items.map(item => itemCardMarkup(item, false));
+  const itemSection = items.length ? `${headingHTML}${listHeaderHTML}<div class="asset-grid${viewModeClass}">${markups.join('')}</div>` : '';
   itemGrid.innerHTML = `${folderSection}${itemSection}`;
   itemGrid._gridPrefix = gridPrefixHTML;
+  if (items.length) adoptCardMarkups([...itemGrid.querySelector('.asset-grid').children], markups);
   // Placed before the scroll position is restored: the cards give the grid
   // its height.
   layoutWaterfall(itemGrid.querySelector('.asset-grid'));
@@ -4110,7 +4130,7 @@ function renderSubfolderSections() {
   if (inspectorChanged) renderInspector();
 }
 
-function itemCardMarkup(item) {
+function itemCardMarkup(item, selected = state.selected.has(item.id)) {
   const ext = String(item.ext || '').trim().toLowerCase().replace(/^\./, '');
   const isGif = ext === 'gif';
   const thumbURL = mediaURL('thumb', item.id);
@@ -4120,7 +4140,7 @@ function itemCardMarkup(item) {
   // The list layout keeps its own columns; the 显示 switches shape the grids.
   const list = state.viewMode === 'list';
   return `
-    <article class="item-card ${state.selected.has(item.id) ? 'selected' : ''} ${itemIsPinned(item) ? 'pinned' : ''}" data-id="${escapeHTML(item.id)}" draggable="true" tabindex="0" style="--item-aspect: ${aspect.toFixed(4)}">
+    <article class="item-card ${selected ? 'selected' : ''} ${itemIsPinned(item) ? 'pinned' : ''}" data-id="${escapeHTML(item.id)}" draggable="true" tabindex="0" style="--item-aspect: ${aspect.toFixed(4)}">
       <div class="thumb-wrap">
         <img loading="lazy" src="${thumbURL}" alt="${escapeHTML(item.name)}"${isGif ? ` data-gif-static="${thumbURL}" data-gif-animated="${originalURL}"` : ''}>
         ${itemIsPinned(item) ? `<span class="pin-badge" title="已在当前文件夹置顶">${eagleIcon('ic-toolbar-pin.svg', 'pin-icon')}</span>` : ''}
@@ -4224,6 +4244,86 @@ function applyListHeaderSort(sort, paneId = state.activePaneId) {
   }
   commitSortChange();
   if (viewHasClientOrder() && state.hasMore) refresh({ reset: false, preserveScroll: true, paneId });
+  return true;
+}
+
+// A card remembers the markup it was built from, without the selection
+// class: selection is toggled in place (updateCardSelectionStyles) and
+// follows the state here, so it never makes a card look changed.
+function adoptCardMarkups(cards, markups) {
+  cards.forEach((card, index) => {
+    card._markup = markups[index];
+    if (state.selected.has(card.dataset.id)) card.classList.add('selected');
+  });
+}
+
+// Keyed by id: a card whose markup is unchanged stays, with its loaded image,
+// focus and hover; changed, new and removed cards are swapped in place.
+// False, before touching the DOM, when the grid cannot be matched card for
+// card or the order changed wholesale (a new sort): the full rebuild does it.
+function reconcileGridCards(grid, items) {
+  const existing = new Map();
+  const oldIds = [];
+  for (const card of grid.children) {
+    const id = card.dataset.id;
+    if (!id || typeof card._markup !== 'string' || existing.has(id)) return false;
+    existing.set(id, { card, index: oldIds.length });
+    oldIds.push(id);
+  }
+  const markups = items.map(item => itemCardMarkup(item, false));
+  const nodes = new Array(items.length);
+  const fresh = [];
+  let inversions = 0;
+  let lastIndex = -1;
+  for (let position = 0; position < items.length; position += 1) {
+    const entry = existing.get(items[position].id);
+    if (entry && entry.card._markup === markups[position]) {
+      nodes[position] = entry.card;
+      existing.delete(items[position].id);
+      if (entry.index < lastIndex) inversions += 1;
+      else lastIndex = entry.index;
+    } else fresh.push(position);
+  }
+  if (inversions > items.length / 4) return false;
+  const built = [];
+  if (fresh.length) {
+    const template = document.createElement('template');
+    template.innerHTML = fresh.map(position => markups[position]).join('');
+    built.push(...template.content.children);
+    if (built.length !== fresh.length) return false;
+  }
+  const sameOrder = items.length === oldIds.length && items.every((item, position) => item.id === oldIds[position]);
+  const waterfallGrid = grid.classList.contains('waterfall');
+  const focusedId = grid.contains(document.activeElement) ? document.activeElement.closest('.item-card')?.dataset.id : null;
+  // Reads before writes: a replaced 瀑布流 card keeps its slot when its
+  // height did not change.
+  const replaced = fresh.map((position, k) => {
+    const old = existing.get(items[position].id)?.card || null;
+    return { card: built[k], old, height: old && waterfallGrid && sameOrder ? old.offsetHeight : 0 };
+  });
+  fresh.forEach((position, k) => { nodes[position] = built[k]; });
+  adoptCardMarkups(built, fresh.map(position => markups[position]));
+  for (const { card, old } of replaced) {
+    if (!old) continue;
+    if (waterfallGrid) for (const key of ['width', 'left', 'top']) card.style[key] = old.style[key];
+    old.replaceWith(card);
+    existing.delete(card.dataset.id);
+  }
+  for (const { card } of existing.values()) card.remove();
+  let cursor = grid.firstElementChild;
+  for (const node of nodes) {
+    if (node === cursor) { cursor = cursor.nextElementSibling; continue; }
+    if (node.isConnected && grid.moveBefore) {
+      try { grid.moveBefore(node, cursor); continue; } catch {}
+    }
+    grid.insertBefore(node, cursor);
+  }
+  for (const node of nodes) node.classList.toggle('selected', state.selected.has(node.dataset.id));
+  hydrateGridCards(built);
+  if (waterfallGrid && (!sameOrder || replaced.some(({ card, height }) => card.offsetHeight !== height))) layoutWaterfall(grid);
+  if (focusedId && !grid.contains(document.activeElement)) {
+    grid.querySelector(`.item-card[data-id="${CSS.escape(focusedId)}"]`)?.focus({ preventScroll: true });
+  }
   return true;
 }
 
@@ -4497,6 +4597,39 @@ async function refresh({ reset = true, preserveScroll = true, paneId = state.act
         : await window.eagleMV.query({ ...query, offset, limit: state.pageSize });
     // A reset is a replacement of the loaded range, not just page one. This
     // also allows every selected ID to be reconciled against the new query.
+    // Eagle answers a page in about the same time whatever its size, so where
+    // offsets are plain positions the rest of the range is read in pages of
+    // up to 500, several at a time, instead of 160 at a time one by one; the
+    // range ends where the 160-item paging would have ended.
+    const loadedFirst = (page.data || []).length;
+    if (reset && currentView.kind !== 'trash' && page.hasMore && !page.error && loadedFirst < restoreCount
+      && Number(page.nextOffset ?? loadedFirst) === offset + loadedFirst) {
+      const end = Math.ceil(restoreCount / state.pageSize) * state.pageSize;
+      const ranges = [];
+      for (let start = offset + loadedFirst; start < end; start += RESTORE_PAGE_LIMIT) ranges.push({ start, limit: Math.min(RESTORE_PAGE_LIMIT, end - start) });
+      const known = new Set((page.data || []).map(item => item.id));
+      let stop = false;
+      for (let chunk = 0; chunk < ranges.length && !stop; chunk += RESTORE_PAGE_CONCURRENCY) {
+        const batch = ranges.slice(chunk, chunk + RESTORE_PAGE_CONCURRENCY);
+        const pages = await Promise.all(batch.map(({ start, limit }) => window.eagleMV.query({ ...query, offset: start, limit })));
+        if (refreshToken !== pane.refreshToken || state.library?.path !== libraryPath || !paneById(paneId)) return;
+        for (let index = 0; index < pages.length; index += 1) {
+          const next = pages[index];
+          const { start, limit } = batch[index];
+          if (next.error) { page.error = next.error; stop = true; break; }
+          const data = next.data || [];
+          const additions = data.filter(item => !known.has(item.id));
+          for (const item of additions) known.add(item.id);
+          page.data = [...(page.data || []), ...additions];
+          page.total = next.total ?? page.total;
+          page.nextOffset = next.nextOffset ?? (start + data.length);
+          page.hasMore = Boolean(next.hasMore);
+          // A short or overlapping page means the view moved meanwhile: the
+          // one-by-one loop below continues from where this one ended.
+          if (!page.hasMore || data.length < limit || additions.length < data.length) { stop = true; break; }
+        }
+      }
+    }
     while (reset && page.hasMore && (page.data || []).length < restoreCount && !page.error) {
       if (refreshToken !== pane.refreshToken || state.library?.path !== libraryPath || !paneById(paneId)) return;
       const nextOffset = page.nextOffset ?? (page.data || []).length;
@@ -13438,6 +13571,14 @@ function bindHubEvents() {
     if (payload?.reason === 'text-saved') return;
     categoryStatsRevision += 1;
     categoryStatsCache.clear();
+    // New thumbnails for named items change only their images (any metadata
+    // the operation wrote arrives as its own item change): repaint, and the
+    // grid swaps just the cards whose thumbnail address moved.
+    if (payload?.reason === 'thumbnail' && Array.isArray(payload.thumbnailIds)) {
+      for (const pane of state.panes) schedulePaneGridRender(pane.id);
+      queueChangedInspectorRender(false);
+      return;
+    }
     scheduleRefresh();
   });
 }

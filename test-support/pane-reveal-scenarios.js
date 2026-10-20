@@ -70,7 +70,9 @@
   assert(target.selected.size === 2, 'multi-selection was not preserved');
   assert(target.currentView.id === 'mv-folder' && !target.query.search, 'target did not replace stale path/filter');
   assert(target.previewId === null, 'reveal must select, not open preview');
-  assert(queryCalls.some(query => query.offset >= 320), 'locating page-two items never fetched the later pages');
+  // A reset reads the rest of the range in pages of up to 500: some page
+  // past the first must have covered index 350.
+  assert(queryCalls.some(query => query.offset >= 160 && query.offset + (query.limit || 160) > 350), 'locating page-two items never fetched the later pages');
   assert(JSON.stringify({ view: source.currentView, query: source.query, ids: [...source.selected] }) === sourceBefore, 'source was modified');
   assert(state.activePaneId === target.id, 'successful reveal did not activate its target');
   const selectedBox = paneRoot(target.id).querySelector('.item-card[data-id="fixture-2"]').getBoundingClientRect();
