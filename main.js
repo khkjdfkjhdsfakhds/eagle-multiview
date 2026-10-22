@@ -1416,6 +1416,7 @@ function setupMenu() {
           ]
         },
         { type: 'separator' },
+        { label: '切换文件夹', accelerator: 'CmdOrCtrl+J', click: send('quick-switch') },
         { label: '添加至文件夹…', accelerator: 'CmdOrCtrl+Shift+J', click: send('folder-picker', { action: 'add-folder' }) }
       ]
     },

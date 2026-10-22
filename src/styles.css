@@ -3390,3 +3390,50 @@ body.web-client .toolbar {
 @media (hover: none) and (pointer: coarse) {
   body.web-client kbd { display: none; }
 }
+
+/* ⌘J 快速切换文件夹 (Eagle's _quick-search.scss): a 480px box with the
+   search field, four tabs, a virtualised list and a key-hint footer. */
+.quick-switch { width: 480px; max-width: calc(100% - 40px); padding: 0; overflow: hidden; color: var(--text); background: var(--dialog-bg); border: 1px solid var(--dialog-line); border-radius: 8px; box-shadow: 0 22px 70px rgba(0, 0, 0, .52); font-size: 13px; }
+.quick-switch::backdrop { background: rgba(0, 0, 0, .5); }
+.quick-switch[open] { animation: quick-switch-in 70ms ease-out; }
+@keyframes quick-switch-in { from { transform: scale(.96); } to { transform: scale(1); } }
+.quick-switch-header { display: flex; align-items: center; gap: 8px; height: 48px; padding: 0 12px; }
+.quick-switch-header input { flex: 1; min-width: 0; height: 48px; border: 0; outline: 0; background: transparent; color: var(--text); font-size: 13px; }
+.quick-switch-header input::placeholder { color: var(--muted-2); }
+.quick-switch-header input::-webkit-search-cancel-button { display: none; }
+.quick-switch-close { flex: 0 0 24px; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--muted); font-size: 18px; line-height: 24px; cursor: pointer; }
+.quick-switch-close:hover { background: rgba(255, 255, 255, .05); color: var(--text); }
+.quick-switch-tabs { display: flex; gap: 8px; height: 36px; padding: 0 8px; box-shadow: 0 1px 0 var(--line-strong); overflow-x: auto; scrollbar-width: none; }
+.quick-switch-tabs button { flex: 0 0 auto; height: 28px; padding: 0 6px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font: inherit; white-space: nowrap; cursor: pointer; }
+.quick-switch-tabs button:hover { background: rgba(255, 255, 255, .05); }
+.quick-switch-tabs button.active { background: rgba(255, 255, 255, .1); }
+.quick-switch-body { padding: 8px 0; }
+.quick-switch-results, .quick-switch-empty { height: calc(100dvh - 400px); min-height: 200px; max-height: 600px; }
+.quick-switch-results { position: relative; overflow: auto; cursor: pointer; }
+.quick-switch-spacer { position: relative; }
+.quick-switch-empty { display: flex; align-items: center; justify-content: center; color: var(--muted); opacity: .5; }
+.quick-switch-row { position: absolute; left: calc(5px + var(--depth, 0) * 24px); right: 5px; height: 26px; margin-top: 1px; display: flex; align-items: center; gap: 5px; padding: 0 6px; border-radius: 6px; color: var(--text); white-space: nowrap; box-sizing: border-box; }
+.quick-switch-row.active { background: rgba(255, 255, 255, .1); }
+.quick-switch-row .folder-icon { flex: 0 0 20px; width: 20px; }
+.quick-switch-row .tree-image-icon, .quick-switch-row .tree-icon-svg { width: 18px; height: 18px; }
+.quick-switch-tag-icon .tree-icon-svg { fill: none; stroke: currentColor; stroke-width: 1.4; }
+.quick-switch-guide { position: absolute; top: -1px; bottom: -1px; width: 1px; background: var(--guide-color, rgba(255, 255, 255, .5)); opacity: .25; }
+.quick-switch-recent-badge { position: absolute; left: 18px; top: 13px; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); border: 1px solid var(--dialog-bg); }
+.quick-switch-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; margin-right: 10px; }
+.quick-switch-name b, .quick-switch-row.large .quick-switch-name b { font-weight: 600; color: var(--accent-text); }
+.quick-switch-right { flex: 1 1 0; display: flex; justify-content: flex-end; min-width: 0; max-width: 40%; margin-left: auto; }
+.quick-switch-parent { max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-size: 11px; color: var(--muted); opacity: .7; }
+.quick-switch-row.active .quick-switch-parent { color: var(--text); opacity: 1; }
+.quick-switch-row.active .quick-switch-parent[data-quick-switch-parent]:hover { text-decoration: underline; cursor: pointer; }
+.quick-switch-row.large { height: 92px; gap: 12px; padding: 0 6px 0 0; white-space: normal; }
+.quick-switch-thumb { flex: 0 0 80px; width: 80px; height: 80px; display: flex; align-items: center; justify-content: center; }
+.quick-switch-thumb img { max-width: 100%; max-height: 100%; border-radius: 4px; object-fit: scale-down; }
+.quick-switch-info { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
+.quick-switch-row.large .quick-switch-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 16px; margin: 0 0 4px; word-break: break-word; white-space: normal; }
+.quick-switch-meta { font-size: 11px; line-height: 18px; color: var(--muted); }
+.quick-switch-meta a { color: var(--muted); }
+.quick-switch-meta a:hover { color: var(--text); text-decoration: underline; cursor: pointer; }
+.quick-switch-footer { display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 12px; font-size: 11px; color: var(--muted-2); background: rgba(0, 0, 0, .1); box-shadow: 0 1px 0 0 inset var(--line-strong); }
+.quick-switch-tip { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.quick-switch-tip kbd { color: var(--text); background: rgba(255, 255, 255, .1); border: 0; border-radius: 3px; padding: 1px 4px; }
+.quick-switch-tip-end { margin-left: auto; }

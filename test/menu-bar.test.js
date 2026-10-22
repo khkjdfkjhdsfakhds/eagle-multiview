@@ -120,7 +120,9 @@ test('every menu command the template sends has a renderer case', () => {
   commands.add('copy-items').add('select-all').add('view-mode').add('pane-layout');
   const runner = renderer.slice(renderer.indexOf('function runMenuCommand('), renderer.indexOf('\n// Eagle\'s ⌘T opens'));
   for (const command of commands) assert.ok(runner.includes(`case '${command}':`), `runMenuCommand misses ${command}`);
-  assert.match(renderer, /onMenuCommand\?\.\(whenWorkspaceFree\(payload => runMenuCommand\(payload\)\)\)/);
+  // Every command waits for an open dialog, except 切换文件夹 closing its own panel.
+  assert.match(renderer, /const runFreeMenuCommand = whenWorkspaceFree\(payload => runMenuCommand\(payload\)\);/);
+  assert.match(renderer, /onMenuCommand\?\.\(payload => \(payload\?\.command === 'quick-switch' && quickSwitchOpen\(\)\s*\? closeQuickSwitch\(\)\s*: runFreeMenuCommand\(payload\)\)\)/);
 });
 
 test('the pane-layout submenu lists the renderer\'s layouts in order', () => {

@@ -8779,6 +8779,445 @@ function locateCurrentFolder() {
   }
 }
 
+// ⌘J 快速切换文件夹 (Eagle's quick-search-modal): one box over four lists —
+// folders, tags, smart folders and documents — switched with Tab. Folder, tag
+// and smart folder names match by Eagle's pinyin and fuzzy score; documents
+// go through the library search, as Eagle's list filters every item. ⏎ opens
+// the entry in the active pane. Without a keyword the folder and smart folder
+// lists show the sidebar tree, headed by the ten last opened from here once
+// there are more than 15 folders (10 smart folders).
+const QUICK_SWITCH_MODES = ['folders', 'tags', 'smart', 'items'];
+const QUICK_SWITCH_ROW = 28;
+const QUICK_SWITCH_ITEM_ROW = 94;
+const QUICK_SWITCH_PAGE = 100;
+const QUICK_SWITCH_HISTORY = { folders: 'eaglemv.quickSwitch.folderHistory', smart: 'eaglemv.quickSwitch.smartFolderHistory' };
+const quickSwitch = {
+  mode: 'folders',
+  keyword: '',
+  index: 0,
+  results: [],
+  items: { token: 0, loading: false, hasMore: false, nextOffset: 0 },
+  itemTotal: null,
+  itemTotalLibrary: null,
+  inputTimer: 0,
+  composing: false,
+  rowsFrame: 0
+};
+
+function quickSwitchOpen() {
+  return Boolean($('#quickSwitchDialog')?.open);
+}
+
+function quickSwitchHistory(mode) {
+  try {
+    const list = JSON.parse(localStorage.getItem(QUICK_SWITCH_HISTORY[mode]) || '[]');
+    return Array.isArray(list) ? list.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberQuickSwitch(mode, id) {
+  const list = [...new Set([String(id), ...quickSwitchHistory(mode)])].slice(0, 200);
+  try { localStorage.setItem(QUICK_SWITCH_HISTORY[mode], JSON.stringify(list)); } catch {}
+}
+
+// The sidebar tree in display order, each folder with its depth, parent and
+// the colours of its ancestors for the guide lines.
+function quickSwitchFolderTree() {
+  const list = [];
+  const walk = (folders, parent, guides) => {
+    for (const folder of orderedTreeFolders(folders, parent?.id || null)) {
+      list.push({ id: folder.id, name: folder.name, folder, parentId: parent?.id || null, depth: guides.length, guides });
+      if (folder.children?.length) walk(folder.children, folder, [...guides, folderColorValue(folder)]);
+    }
+  };
+  walk(state.library?.folders || [], null, []);
+  return list;
+}
+
+function quickSwitchSmartTree() {
+  const list = [];
+  const walk = (folders, parent, depth) => {
+    for (const folder of folders || []) {
+      list.push({ id: folder.id, name: folder.name, parentId: parent?.id || null, depth, guides: Array(depth).fill('') });
+      walk(folder.children, folder, depth + 1);
+    }
+  };
+  walk(state.library?.smartFolders || [], null, 0);
+  return list;
+}
+
+// Eagle sorts tags by their first group, in group order, ungrouped last, then
+// by name within a group.
+function quickSwitchTags() {
+  const groupIndex = new Map((state.tagGroups || []).map((group, index) => [group.id, index]));
+  const firstGroup = new Map();
+  for (const group of state.tagGroups || []) {
+    for (const tag of group.tags || []) if (!firstGroup.has(tag)) firstGroup.set(tag, group);
+  }
+  return normalizeTags((state.availableTags || []).map(tagName))
+    .map(name => ({ id: name, name, group: firstGroup.get(name) || null, color: state.tagColors?.[name] || '' }))
+    .sort((a, b) => {
+      if (!a.group !== !b.group) return a.group ? -1 : 1;
+      const byGroup = (groupIndex.get(a.group?.id) ?? 0) - (groupIndex.get(b.group?.id) ?? 0);
+      if (byGroup) return byGroup;
+      return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+    });
+}
+
+function quickSwitchRecent(mode, tree, threshold) {
+  if (tree.length <= threshold) return [];
+  const byId = new Map(tree.map(entry => [entry.id, entry]));
+  return quickSwitchHistory(mode).map(id => byId.get(id)).filter(Boolean).slice(0, 10)
+    .map(entry => ({ ...entry, recent: true }));
+}
+
+function quickSwitchCounts() {
+  return {
+    folders: countFolders(state.library?.folders),
+    tags: (state.availableTags || []).length,
+    smart: quickSwitchSmartTree().length,
+    items: quickSwitch.itemTotalLibrary === state.library?.path ? quickSwitch.itemTotal : null
+  };
+}
+
+function updateQuickSwitchResults() {
+  const keyword = quickSwitch.keyword;
+  const { rank } = window.EagleMVQuickSwitch;
+  if (quickSwitch.mode === 'folders') {
+    const tree = quickSwitchFolderTree();
+    quickSwitch.results = keyword ? rank(tree, keyword) : [...quickSwitchRecent('folders', tree, 15), ...tree];
+  } else if (quickSwitch.mode === 'smart') {
+    const tree = quickSwitchSmartTree();
+    quickSwitch.results = keyword ? rank(tree, keyword) : [...quickSwitchRecent('smart', tree, 10), ...tree];
+  } else if (quickSwitch.mode === 'tags') {
+    quickSwitch.results = rank(quickSwitchTags(), keyword);
+  } else {
+    quickSwitch.results = [];
+    loadQuickSwitchItems({ reset: true });
+  }
+  renderQuickSwitch();
+}
+
+// Documents come a page at a time from the library search (the whole library
+// without a keyword); scrolling near the end reads the next page.
+async function loadQuickSwitchItems({ reset = false } = {}) {
+  const items = quickSwitch.items;
+  if (!reset && (items.loading || !items.hasMore)) return;
+  const token = reset ? ++items.token : items.token;
+  const offset = reset ? 0 : items.nextOffset;
+  const keyword = quickSwitch.keyword;
+  const libraryPath = state.library?.path;
+  items.loading = true;
+  if (reset) { items.hasMore = false; items.nextOffset = 0; }
+  try {
+    const page = await window.eagleMV.query({
+      ...createQuery({ search: keyword }),
+      folderId: null, smartFolderId: null, unfiled: false, isUntagged: false, random: false,
+      offset, limit: QUICK_SWITCH_PAGE
+    });
+    if (token !== items.token || quickSwitch.mode !== 'items' || state.library?.path !== libraryPath) return;
+    const data = (page?.data || []).filter(item => item?.id);
+    quickSwitch.results = reset ? data : [...quickSwitch.results, ...data];
+    items.hasMore = Boolean(page?.hasMore);
+    items.nextOffset = Number(page?.nextOffset) || offset + data.length;
+    if (!keyword && Number.isFinite(page?.total)) {
+      quickSwitch.itemTotal = page.total;
+      quickSwitch.itemTotalLibrary = libraryPath;
+    }
+  } catch (error) {
+    if (token === items.token) toast(`读取文档失败：${error.message}`, 4000);
+  } finally {
+    if (token === items.token) items.loading = false;
+  }
+  if (token === items.token && quickSwitchOpen()) renderQuickSwitch();
+}
+
+// The tab counts of the documents list: the library total, read once per
+// library while the panel is used.
+async function loadQuickSwitchItemTotal() {
+  const libraryPath = state.library?.path;
+  if (!libraryPath || quickSwitch.itemTotalLibrary === libraryPath) return;
+  try {
+    const page = await window.eagleMV.query({
+      ...createQuery(), folderId: null, smartFolderId: null, unfiled: false, isUntagged: false, random: false, offset: 0, limit: 1
+    });
+    if (state.library?.path !== libraryPath || !Number.isFinite(page?.total)) return;
+    quickSwitch.itemTotal = page.total;
+    quickSwitch.itemTotalLibrary = libraryPath;
+    if (quickSwitchOpen()) renderQuickSwitchTabs();
+  } catch {}
+}
+
+function quickSwitchHighlight(text, keyword) {
+  const runs = keyword ? window.EagleMVQuickSwitch.highlight(text, keyword) : null;
+  if (!runs) return escapeHTML(text);
+  return runs.map(run => (run.bold ? `<b>${escapeHTML(run.text)}</b>` : escapeHTML(run.text))).join('');
+}
+
+function quickSwitchRowHeight() {
+  return quickSwitch.mode === 'items' ? QUICK_SWITCH_ITEM_ROW : QUICK_SWITCH_ROW;
+}
+
+function quickSwitchRowHTML(entry, index) {
+  const mode = quickSwitch.mode;
+  const keyword = quickSwitch.keyword;
+  const active = index === quickSwitch.index ? ' active' : '';
+  const top = index * quickSwitchRowHeight();
+  if (mode === 'items') {
+    const folders = (entry.folders || []).map(id => findFolder(state.library?.folders, id)).filter(Boolean);
+    const links = folders.map(folder => `<a data-quick-switch-item-folder="${escapeHTML(folder.id)}">${escapeHTML(folder.name)}</a>`).join(' ');
+    return `<div class="quick-switch-row large${active}" role="option" data-quick-switch-index="${index}" style="top:${top}px">
+      <span class="quick-switch-thumb"><img src="${mediaURL('thumb', entry.id)}" alt="" loading="lazy" draggable="false"></span>
+      <span class="quick-switch-info">
+        <span class="quick-switch-name">${quickSwitchHighlight(entry.name || '', keyword)}</span>
+        <span class="quick-switch-meta">${escapeHTML(formatDateTime(entry.modificationTime || entry.mtime))}${folders.length ? `<span>・</span>${links}` : ''}</span>
+      </span>
+    </div>`;
+  }
+  const tree = !keyword && !entry.recent && mode !== 'tags';
+  const depth = tree ? entry.depth : 0;
+  const guides = tree ? entry.guides.map((color, level) => `<span class="quick-switch-guide" style="left:${16 + level * 24 - depth * 24}px${color ? `;--guide-color:${escapeHTML(color)}` : ''}"></span>`).join('') : '';
+  let icon = '';
+  let right = '';
+  if (mode === 'folders') {
+    icon = `<span class="folder-icon">${eagleIcon('ic-filter-item-folder.svg')}${folderColorDot(entry.folder)}</span>`;
+    const parent = entry.parentId ? findFolder(state.library?.folders, entry.parentId) : null;
+    if (parent) right = `<span class="quick-switch-parent" data-quick-switch-parent="${escapeHTML(parent.id)}">${escapeHTML(parent.name)}</span>`;
+  } else if (mode === 'smart') {
+    icon = `<span class="folder-icon smart">${uiIcon('smart')}</span>`;
+    const parent = entry.parentId ? quickSwitchSmartTree().find(candidate => candidate.id === entry.parentId) : null;
+    if (parent) right = `<span class="quick-switch-parent" data-quick-switch-parent="${escapeHTML(parent.id)}">${escapeHTML(parent.name)}</span>`;
+  } else {
+    icon = `<span class="folder-icon quick-switch-tag-icon"${entry.color ? ` style="color:${escapeHTML(entry.color)}"` : ''}>${uiIcon('tag')}</span>`;
+    if (entry.group) right = `<span class="quick-switch-parent">${escapeHTML(entry.group.name || '')}</span>`;
+  }
+  return `<div class="quick-switch-row${active}${entry.recent ? ' recent' : ''}" role="option" data-quick-switch-index="${index}" style="top:${top}px;--depth:${depth}">
+    ${guides}${icon}${entry.recent ? '<span class="quick-switch-recent-badge" aria-label="最近打开"></span>' : ''}
+    <span class="quick-switch-name">${quickSwitchHighlight(entry.name || '', keyword)}</span>
+    <span class="quick-switch-right">${right}</span>
+  </div>`;
+}
+
+// Only the rows in view (and a margin) exist; a fully expanded library has
+// thousands of folders.
+function renderQuickSwitchRows() {
+  const box = $('#quickSwitchResults');
+  const spacer = box.querySelector('.quick-switch-spacer');
+  const height = quickSwitchRowHeight();
+  const total = quickSwitch.results.length;
+  spacer.style.height = `${total * height}px`;
+  const first = Math.max(0, Math.floor(box.scrollTop / height) - 6);
+  const last = Math.min(total, Math.ceil((box.scrollTop + box.clientHeight) / height) + 6);
+  let html = '';
+  for (let index = first; index < last; index++) html += quickSwitchRowHTML(quickSwitch.results[index], index);
+  spacer.innerHTML = html;
+  if (quickSwitch.mode === 'items' && quickSwitch.items.hasMore && last >= total - 10) loadQuickSwitchItems();
+}
+
+function renderQuickSwitchTabs() {
+  const counts = quickSwitchCounts();
+  for (const tab of document.querySelectorAll('[data-quick-switch-mode]')) {
+    const mode = tab.dataset.quickSwitchMode;
+    tab.classList.toggle('active', mode === quickSwitch.mode);
+    tab.setAttribute('aria-selected', String(mode === quickSwitch.mode));
+    const count = counts[mode];
+    tab.querySelector('[data-quick-switch-count]').textContent = count > 0 ? `(${count.toLocaleString('en-US')})` : '';
+  }
+}
+
+function renderQuickSwitch() {
+  renderQuickSwitchTabs();
+  const empty = $('#quickSwitchEmpty');
+  const box = $('#quickSwitchResults');
+  const loading = quickSwitch.mode === 'items' && quickSwitch.items.loading;
+  const none = !quickSwitch.results.length;
+  const noun = quickSwitch.mode === 'tags' ? '标签' : '文件夹';
+  empty.textContent = loading ? '正在读取…' : quickSwitch.keyword ? `找不到相关${noun}` : `未新增任何${noun}`;
+  empty.classList.toggle('hidden', !none);
+  box.classList.toggle('hidden', none);
+  quickSwitch.index = Math.min(quickSwitch.index, Math.max(0, quickSwitch.results.length - 1));
+  renderQuickSwitchRows();
+}
+
+function scrollQuickSwitchToIndex() {
+  const box = $('#quickSwitchResults');
+  const height = quickSwitchRowHeight();
+  const top = quickSwitch.index * height;
+  if (top < box.scrollTop) box.scrollTop = top;
+  else if (top + height > box.scrollTop + box.clientHeight) box.scrollTop = top + height - box.clientHeight;
+  renderQuickSwitchRows();
+}
+
+function selectQuickSwitchIndex(index, { scroll = true } = {}) {
+  if (index === quickSwitch.index) return;
+  quickSwitch.index = index;
+  if (scroll) scrollQuickSwitchToIndex();
+  else {
+    for (const row of $('#quickSwitchResults').querySelectorAll('[data-quick-switch-index]')) {
+      row.classList.toggle('active', Number(row.dataset.quickSwitchIndex) === index);
+    }
+  }
+}
+
+function setQuickSwitchMode(mode) {
+  quickSwitch.mode = mode;
+  quickSwitch.index = 0;
+  $('#quickSwitchResults').scrollTop = 0;
+  updateQuickSwitchResults();
+  const input = $('#quickSwitchInput');
+  input.focus();
+  input.select();
+}
+
+function openQuickSwitch() {
+  if (!state.library) return;
+  const dialog = $('#quickSwitchDialog');
+  if (dialog.open) return;
+  // Eagle empties the toolbar search when the panel opens.
+  if (String(state.query.search || '').trim()) {
+    updateActiveQuery(query => { query.search = ''; });
+    renderQueryControls();
+  }
+  hideContextMenu();
+  dialog.showModal();
+  const input = $('#quickSwitchInput');
+  input.value = quickSwitch.keyword;
+  input.focus();
+  input.select();
+  $('#quickSwitchResults').scrollTop = 0;
+  updateQuickSwitchResults();
+  scrollQuickSwitchToIndex();
+  loadQuickSwitchItemTotal();
+}
+
+function closeQuickSwitch() {
+  clearTimeout(quickSwitch.inputTimer);
+  const dialog = $('#quickSwitchDialog');
+  if (dialog?.open) dialog.close();
+}
+
+function toggleQuickSwitch() {
+  if (quickSwitchOpen()) closeQuickSwitch();
+  else openQuickSwitch();
+}
+
+function revealActiveTreeRow() {
+  requestAnimationFrame(() => $('#folderTree .folder-row.active')?.scrollIntoView({ block: 'nearest' }));
+}
+
+function openQuickSwitchEntry(entry) {
+  if (!entry) return;
+  const mode = quickSwitch.mode;
+  closeQuickSwitch();
+  if (mode === 'folders') {
+    rememberQuickSwitch('folders', entry.id);
+    if (navigate({ kind: 'folder', id: entry.id }) !== false) revealActiveTreeRow();
+  } else if (mode === 'smart') {
+    rememberQuickSwitch('smart', entry.id);
+    if (navigate({ kind: 'smart', id: entry.id, name: entry.name }) !== false) revealActiveTreeRow();
+  } else if (mode === 'tags') {
+    searchItemsWithTags([entry.name]);
+  } else {
+    const folderId = (entry.folders || []).find(id => findFolder(state.library?.folders, id)) || null;
+    openItemLocation(entry.id, folderId);
+  }
+}
+
+function bindQuickSwitch() {
+  const dialog = $('#quickSwitchDialog');
+  const input = $('#quickSwitchInput');
+  const box = $('#quickSwitchResults');
+  const applyKeyword = () => {
+    clearTimeout(quickSwitch.inputTimer);
+    quickSwitch.inputTimer = setTimeout(() => {
+      quickSwitch.keyword = input.value;
+      quickSwitch.index = 0;
+      box.scrollTop = 0;
+      updateQuickSwitchResults();
+    }, 50);
+  };
+  // Like the toolbar search: half-typed pinyin/kana does not query.
+  if (gateFilterComposition) {
+    input.addEventListener('compositionstart', () => { quickSwitch.composing = true; });
+    input.addEventListener('compositionend', () => { quickSwitch.composing = false; applyKeyword(); });
+  }
+  input.addEventListener('input', () => { if (!quickSwitch.composing) applyKeyword(); });
+  input.addEventListener('keydown', event => {
+    if (event.isComposing || event.keyCode === 229) return;
+    const count = quickSwitch.results.length;
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      const next = quickSwitch.index + (event.key === 'ArrowUp' ? -1 : 1);
+      if (next >= 0 && next < count) selectQuickSwitchIndex(next);
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      // A keyword typed within the debounce counts.
+      if (input.value !== quickSwitch.keyword) {
+        clearTimeout(quickSwitch.inputTimer);
+        quickSwitch.keyword = input.value;
+        quickSwitch.index = 0;
+        updateQuickSwitchResults();
+        if (quickSwitch.mode === 'items') return;
+      }
+      openQuickSwitchEntry(quickSwitch.results[quickSwitch.index]);
+    } else if (event.key === 'Tab') {
+      event.preventDefault();
+      const step = event.shiftKey ? -1 : 1;
+      const at = QUICK_SWITCH_MODES.indexOf(quickSwitch.mode);
+      setQuickSwitchMode(QUICK_SWITCH_MODES[(at + step + QUICK_SWITCH_MODES.length) % QUICK_SWITCH_MODES.length]);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      closeQuickSwitch();
+    }
+    // Other keys stay in the box; the workspace's shortcuts must not act
+    // behind the panel.
+    event.stopPropagation();
+  });
+  // Esc and the back gesture (closeTopTransientSurface) close it.
+  dialog.addEventListener('cancel', event => { event.preventDefault(); closeQuickSwitch(); });
+  dialog.addEventListener('click', event => { if (event.target === dialog) closeQuickSwitch(); });
+  $('#quickSwitchClose').addEventListener('click', () => closeQuickSwitch());
+  for (const tab of document.querySelectorAll('[data-quick-switch-mode]')) {
+    tab.addEventListener('click', () => setQuickSwitchMode(tab.dataset.quickSwitchMode));
+  }
+  box.addEventListener('scroll', () => {
+    if (quickSwitch.rowsFrame) return;
+    quickSwitch.rowsFrame = requestAnimationFrame(() => { quickSwitch.rowsFrame = 0; renderQuickSwitchRows(); });
+  });
+  // Pointer movement, not mere entry, picks a row: rows scrolled under a
+  // still pointer by ↑/↓ must not steal the selection.
+  box.addEventListener('mousemove', event => {
+    const row = event.target.closest('[data-quick-switch-index]');
+    if (row) selectQuickSwitchIndex(Number(row.dataset.quickSwitchIndex), { scroll: false });
+  });
+  box.addEventListener('click', event => {
+    const row = event.target.closest('[data-quick-switch-index]');
+    if (!row) return;
+    const entry = quickSwitch.results[Number(row.dataset.quickSwitchIndex)];
+    const parent = event.target.closest('[data-quick-switch-parent]');
+    if (parent && quickSwitch.mode === 'folders') {
+      closeQuickSwitch();
+      if (navigate({ kind: 'folder', id: parent.dataset.quickSwitchParent }) !== false) revealActiveTreeRow();
+      return;
+    }
+    if (parent && quickSwitch.mode === 'smart') {
+      const smart = quickSwitchSmartTree().find(candidate => candidate.id === parent.dataset.quickSwitchParent);
+      closeQuickSwitch();
+      if (smart && navigate({ kind: 'smart', id: smart.id, name: smart.name }) !== false) revealActiveTreeRow();
+      return;
+    }
+    const itemFolder = event.target.closest('[data-quick-switch-item-folder]');
+    if (itemFolder && entry) {
+      closeQuickSwitch();
+      openItemLocation(entry.id, itemFolder.dataset.quickSwitchItemFolder);
+      return;
+    }
+    openQuickSwitchEntry(entry);
+  });
+}
+
 function importResultMessage(result, pending = 0) {
   const unknown = result.unknown?.length || 0;
   const notSubmitted = result.notSubmitted?.length || 0;
@@ -9857,6 +10296,7 @@ function runMenuCommand(payload = {}) {
       else if (!previewOpen) requestFolderRemovalShortcut();
       return;
     case 'search': $('#searchInput').focus(); return;
+    case 'quick-switch': toggleQuickSwitch(); return;
     case 'search-all':
       if (navigate({ kind: 'all' }) !== false) requestAnimationFrame(() => $('#searchInput').focus());
       return;
@@ -13213,6 +13653,7 @@ function bindEvents() {
     input.addEventListener(binding.event, () => { if (!composing) apply(); });
   }
   for (const kind of Object.keys(tagEditors)) bindTagEditor(kind);
+  bindQuickSwitch();
   $('#colorFilter').addEventListener('click', event => {
     const swatch = event.target.closest('[data-filter-color]');
     if (!swatch) return;
@@ -13902,6 +14343,13 @@ function bindEvents() {
       requestRenameSelection().catch(error => toast(`重命名失败：${error.message}`, 4000));
       return;
     }
+    // The desktop menu carries ⌘J; the web client has only the page. As with
+    // every Eagle menu shortcut, typed into a field it does nothing.
+    if (window.eagleMV.platform === 'web' && !editable && primaryKey && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'j') {
+      event.preventDefault();
+      if (!blockingSurfaceOpen() && !document.querySelector('dialog[open]')) openQuickSwitch();
+      return;
+    }
     if (primaryKey && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f') { event.preventDefault(); $('#searchInput').focus(); }
     if (!editable && keyboardPlatform.primaryKey(event) && event.shiftKey && event.key.toLowerCase() === 'l') { event.preventDefault(); togglePanel('sidebar'); }
     if (!editable && keyboardPlatform.primaryKey(event) && event.shiftKey && event.key.toLowerCase() === 'i') { event.preventDefault(); togglePanel('inspector'); }
@@ -14257,7 +14705,13 @@ function bindHubEvents() {
     createSmartFolderFromNewMenu().catch(error => toast(`智能文件夹创建失败：${error.message}`, 4200));
   }));
   window.eagleMV.onNewWindowRequest(requestDefaultNewWindow);
-  window.eagleMV.onMenuCommand?.(whenWorkspaceFree(payload => runMenuCommand(payload)));
+  const runFreeMenuCommand = whenWorkspaceFree(payload => runMenuCommand(payload));
+  // 查找 › 切换文件夹 clicked while the panel is up closes it, as in Eagle,
+  // though the panel counts as an open dialog. (Its ⌘J, typed in the
+  // panel's field, is ignored like any menu shortcut in a field.)
+  window.eagleMV.onMenuCommand?.(payload => (payload?.command === 'quick-switch' && quickSwitchOpen()
+    ? closeQuickSwitch()
+    : runFreeMenuCommand(payload)));
   window.eagleMV.onOpenView?.(whenWorkspaceFree(view => {
     if (!view || !state.library) return;
     if (!navigate(view, { restoreScroll: true })) toast('无法打开 MultiView 当前路径', 3200);

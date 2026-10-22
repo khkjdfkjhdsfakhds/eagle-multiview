@@ -479,7 +479,32 @@
       </div>
     </div>
   </div>
+  <dialog id="quickSwitchDialog" class="quick-switch" aria-label="快速切换文件夹">
+    <div class="quick-switch-header">
+      <img class="search-icon" src="eagle-assets/ic_search.svg" alt="">
+      <input id="quickSwitchInput" type="search" maxlength="1024" placeholder="搜索（支持拼音、模糊关键字）" aria-label="搜索文件夹、标签、智能文件夹或文档" aria-controls="quickSwitchResults" autocomplete="off" spellcheck="false">
+      <button id="quickSwitchClose" type="button" class="quick-switch-close" aria-label="关闭">×</button>
+    </div>
+    <div class="quick-switch-tabs" role="tablist">
+      <button type="button" role="tab" data-quick-switch-mode="folders">文件夹 <span data-quick-switch-count="folders"></span></button>
+      <button type="button" role="tab" data-quick-switch-mode="tags">标签 <span data-quick-switch-count="tags"></span></button>
+      <button type="button" role="tab" data-quick-switch-mode="smart">智能文件夹 <span data-quick-switch-count="smart"></span></button>
+      <button type="button" role="tab" data-quick-switch-mode="items">文档 <span data-quick-switch-count="items"></span></button>
+    </div>
+    <div class="quick-switch-body">
+      <div id="quickSwitchResults" class="quick-switch-results" role="listbox" aria-label="搜索结果"><div class="quick-switch-spacer"></div></div>
+      <div id="quickSwitchEmpty" class="quick-switch-empty hidden"></div>
+    </div>
+    <div class="quick-switch-footer">
+      <span class="quick-switch-tip">切换<kbd>Tab</kbd></span>
+      <span class="quick-switch-tip">移动<kbd>↑</kbd><kbd>↓</kbd></span>
+      <span class="quick-switch-tip">选中<kbd>⏎</kbd></span>
+      <span class="quick-switch-tip quick-switch-tip-end">关闭<kbd>ESC</kbd></span>
+    </div>
+  </dialog>
   <datalist id="tagSuggestions"></datalist>
+  <script src="vendor/pinyinlite_full.min.js"></script>
+  <script src="quick-switch.js"></script>
   <script src="folder-index.js"></script>
   <script src="folder-navigation.js"></script>
   <script src="eagle-logical-path.js"></script>
