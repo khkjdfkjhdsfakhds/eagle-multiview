@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { nativeValue, folderOrder, dragSortable, comparator, insertionValues, blockNeighbours } = require('../src/eagle-order');
+const { nativeValue, folderOrder, dragSortable, comparator, insertionValues, rebaseValues, blockNeighbours } = require('../src/eagle-order');
 
 const sortIds = (items, order, folderId = 'F') => [...items].sort(comparator(order, folderId)).map(item => item.id);
 
@@ -111,6 +111,48 @@ test('eagle-order:move writes only the moved items and switches the folder to ma
   assert.equal(updates.length, 0);
 });
 
+test('eagle-order:move with rebase writes the whole folder in the shown order, the block moved', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'eaglemv-eagle-order-rebase-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const main = loadMain(root), libraryPath = '/fixture.library';
+  const folder = { id: 'F', children: [], covers: [], orderBy: 'NAME', sortIncrease: true };
+  const items = Object.fromEntries(['a', 'b', 'c', 'd'].map((id, index) => [id, { id, folders: ['F'], modificationTime: 4000 - index * 1000 }]));
+  items.b.order = { F: '123', Other: '7' };
+  const scope = { libraryPath, folderMappings: { F: folder }, itemMappings: items, saveFolder() {}, calculateImageBinding() {}, resetFolderCover() {}, updateSidebarList() {} };
+  const updates = [], published = [];
+  let inFolder = ['d', 'c', 'b', 'a'];
+  main.hub.ensureLibraryPath = async value => assert.equal(value, libraryPath);
+  main.hub.connect = async () => {};
+  main.hub.publishItemMutations = entries => published.push(...entries.map(entry => entry.item.id));
+  main.client.viewItemIds = async query => { assert.equal(JSON.stringify(query), '{"folderId":"F"}'); return inFolder; };
+  main.client.getItems = async ids => ids.map(id => structuredClone(items[id]));
+  main.client.updateItem = async (id, patch) => { updates.push(id); return items[id]; };
+  main.client.request = async (endpoint, options) => {
+    assert.equal(endpoint, '/api/script/inject');
+    vm.runInNewContext(options.body.script, { $bodyScope: scope });
+  };
+  const move = main.rpcRegistry.get('eagle-order:move');
+  const result = await move({ sender: { id: 1 } }, { libraryPath, folderId: 'F', ids: ['d'], anchorId: 'a', position: 'before', displayedIds: ['a', 'b', 'c', 'd'], rebase: true });
+  assert.equal(result.ok, true);
+  const ordered = Object.values(items).sort(comparator({ orderBy: 'MANUAL', increase: true }, 'F')).map(item => item.id);
+  assert.deepEqual(ordered, ['d', 'a', 'b', 'c']);
+  assert.equal(items.b.order.Other, '7', 'other folders keep their values');
+  assert.deepEqual(new Set(updates), new Set(['a', 'b', 'c', 'd']));
+  assert.deepEqual(new Set(published), new Set(['a', 'b', 'c', 'd']));
+  assert.equal(folder.orderBy, 'MANUAL');
+  assert.equal(folder.sortIncrease, true);
+  // A reversed manual folder stays reversed and still shows the new order.
+  folder.sortIncrease = false;
+  await move({ sender: { id: 1 } }, { libraryPath, folderId: 'F', ids: ['c'], anchorId: 'd', position: 'before', displayedIds: ['d', 'a', 'b', 'c'], increase: false, rebase: true });
+  assert.equal(folder.sortIncrease, false);
+  assert.deepEqual(Object.values(items).sort(comparator({ orderBy: 'MANUAL', increase: false }, 'F')).map(item => item.id), ['c', 'd', 'a', 'b']);
+  // Only the whole folder can be rebased: an item the view lacks stops it.
+  inFolder = ['a', 'b', 'c', 'd', 'e'];
+  updates.length = 0;
+  await assert.rejects(move({ sender: { id: 1 } }, { libraryPath, folderId: 'F', ids: ['c'], anchorId: 'a', position: 'before', displayedIds: ['a', 'b', 'c', 'd'], rebase: true }), /文件夹内容已变化/);
+  assert.equal(updates.length, 0);
+});
+
 test('folder views sort by the folder Eagle order and reorder only through eagle-order:move', () => {
   const source = require('node:fs').readFileSync(path.join(__dirname, '..', 'src', 'renderer.js'), 'utf8');
   const compareStart = source.indexOf('function compareItemsForView(');
@@ -119,11 +161,27 @@ test('folder views sort by the folder Eagle order and reorder only through eagle
   assert.ok(compare.indexOf('if (folderCompare)') < compare.indexOf("state.sort === 'manual'"));
   assert.ok(source.includes('const sortBackfillActive = viewHasClientOrder() && state.hasMore;'));
   assert.ok(source.includes("if (source.kind==='items' && source.scope.startsWith('folder:')) return submitEagleItemOrder(source,target,position);"));
-  assert.ok(source.includes('window.EagleMVEagleOrder.dragSortable(libraryFolder(view.id), pane.sort)'));
+  assert.ok(source.includes('supportsManual(view) && !queryFiltersActive(pane.query) && Boolean(libraryFolder(view.id))'));
+  assert.ok(source.includes('if (!window.EagleMVEagleOrder.dragSortable(libraryFolder(folderId), target.startSort)) return submitEagleItemRebase('));
   const html = require('node:fs').readFileSync(path.join(__dirname, '..', 'src', 'index.html'), 'utf8');
   assert.ok(html.indexOf('eagle-order.js') < html.indexOf('renderer.js'));
   const preload = require('node:fs').readFileSync(path.join(__dirname, '..', 'preload.js'), 'utf8');
   const shim = require('node:fs').readFileSync(path.join(__dirname, '..', 'src', 'web-shim.js'), 'utf8');
   assert.ok(preload.includes("moveEagleOrder: data => ipcRenderer.invoke('eagle-order:move', data)"));
   assert.ok(shim.includes("moveEagleOrder: data => invoke('eagle-order:move', [data])"));
+});
+
+test('rebaseValues gives a whole folder equal-length values in display order', () => {
+  const values = rebaseValues(3, true, 1761000000000);
+  assert.deepEqual(values, ['1761000000000', '1760999999999', '1760999999998']);
+  const ordered = comparator({ orderBy: 'MANUAL', increase: true }, 'F');
+  const items = values.map((value, index) => ({ id: `i${index}`, order: { F: value } })).reverse();
+  assert.deepEqual(items.sort(ordered).map(item => item.id), ['i0', 'i1', 'i2']);
+  const reversed = rebaseValues(3, false, 1761000000000);
+  assert.deepEqual(reversed, ['1761000000000', '1761000000001', '1761000000002']);
+  const reversedOrder = comparator({ orderBy: 'MANUAL', increase: false }, 'F');
+  const reversedItems = reversed.map((value, index) => ({ id: `i${index}`, order: { F: value } })).reverse();
+  assert.deepEqual(reversedItems.sort(reversedOrder).map(item => item.id), ['i0', 'i1', 'i2']);
+  assert.deepEqual(rebaseValues(0), []);
+  assert.throws(() => rebaseValues(3, true, 1000), /无法生成顺序值/);
 });

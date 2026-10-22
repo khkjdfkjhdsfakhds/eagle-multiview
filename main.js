@@ -3210,9 +3210,10 @@ function setupIPC() {
   // Eagle's own drag reorder (onDropBoxItem): only the moved items get a new
   // manual value, between their new neighbours in the order the folder
   // shows; the folder switches to manual order unless it already is (E-11).
-  handleRPC('eagle-order:move', async (event, { libraryPath, folderId, ids, anchorId, position, displayedIds, increase = true }) => {
+  handleRPC('eagle-order:move', async (event, { libraryPath, folderId, ids, anchorId, position, displayedIds, increase = true, rebase = false }) => {
     await hub.ensureLibraryPath(libraryPath);
     if (!folderId || !Array.isArray(ids) || !Array.isArray(displayedIds)) throw new Error('排序目标已失效，请刷新后重试');
+    if (rebase) return rebaseEagleOrder(event, { libraryPath, folderId, ids, anchorId, position, displayedIds, increase });
     const { block, aboveId, belowId } = eagleOrder.blockNeighbours([...new Set(displayedIds)], [...new Set(ids)], anchorId, position);
     const readIds = [...block, aboveId, belowId].filter(Boolean);
     const items = await client.getItems(readIds);
@@ -3239,6 +3240,40 @@ function setupIPC() {
     await hub.connect({ notify: true });
     return { ok: true, items: moved };
   });
+  // Dragging while a folder shows another sort (名称 and so on): the order on
+  // screen becomes the folder's manual order, so every item in the folder gets
+  // a value, the dragged block moved, and the folder switches to manual order
+  // (as MultiView 1.8.3 did). Only the whole folder, without a filter, can be.
+  async function rebaseEagleOrder(event, { libraryPath, folderId, ids, anchorId, position, displayedIds, increase }) {
+    const shown = [...new Set(displayedIds)];
+    if (shown.length > 3000) throw new Error('请在 3000 个素材以内的文件夹调整顺序');
+    const inFolder = await client.viewItemIds({ folderId });
+    const shownSet = new Set(shown);
+    if (!inFolder || inFolder.length !== shown.length || inFolder.some(id => !shownSet.has(id))) throw new Error('文件夹内容已变化，请刷新后重试');
+    const ordered = moveRelative(shown, [...new Set(ids)], anchorId, position);
+    const readAll = async () => {
+      const items = [];
+      for (let offset = 0; offset < ordered.length; offset += 500) items.push(...await client.getItems(ordered.slice(offset, offset + 500)));
+      return new Map(items.map(item => [item.id, item]));
+    };
+    const byId = await readAll();
+    for (const id of ordered) {
+      const item = byId.get(id);
+      if (!item || item.isDeleted || !item.folders?.includes(folderId)) throw new Error('排序素材已变化，请刷新后重试');
+    }
+    const values = eagleOrder.rebaseValues(ordered.length, increase !== false);
+    const entries = ordered.map((id, index) => ({ id, before: byId.get(id).order?.[folderId] ?? null, value: values[index] }));
+    await executeNativeSync({ client, ensureLibraryPath: (value, options) => hub.ensureLibraryPath(value, options),
+      input: { kind: 'items', libraryPath, folderId, entries }, persistIds: ordered,
+      verify: async () => {
+        const current = await readAll();
+        return entries.every(entry => current.get(entry.id)?.order?.[folderId] === entry.value);
+      } });
+    const changed = [...(await readAll()).values()];
+    hub.publishItemMutations(changed.map(item => ({ item })), { libraryPath, origin: event.sender?.id, reason: 'eagle-order' });
+    await hub.connect({ notify: true });
+    return { ok: true, items: changed };
+  }
   handleRPC('pins:set', async (event, { libraryPath, folderId, ids, pinned, syncToEagle = false, eaglePins = {} }) => {
     await hub.ensureLibraryPath(libraryPath);
     if (syncToEagle) {

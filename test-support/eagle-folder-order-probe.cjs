@@ -1,7 +1,8 @@
 'use strict';
 // Real-renderer check for P1-02/E-11: a folder view's "Eagle 顺序" follows the
-// folder's own Eagle sort, dragging is offered only where Eagle offers it, and
-// a drag sends just the moved block to eagle-order:move.
+// folder's own Eagle sort, a drag in its manual order sends just the moved
+// block to eagle-order:move, and a drag under another sort (not under a filter)
+// rewrites the whole folder and switches the pane to 自定义顺序.
 const { app, BrowserWindow } = require('electron');
 const path = require('node:path');
 app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-eagle-folder-order-'));
@@ -23,9 +24,11 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-eag
     ];
     const moves = [];
     window.eagleMV.query = async () => ({ data: items.map(item => structuredClone(item)), total: items.length, nextOffset: items.length, hasMore: false });
+    const rebaseValues = { n10: '9003', n1: '9002', n2: '9001' };
     window.eagleMV.moveEagleOrder = async payload => {
       moves.push(payload);
-      return { ok: true, items: [{ ...structuredClone(items.find(item => item.id === payload.ids[0])), order: { F: '9000' } }] };
+      if (payload.rebase) return { ok: true, items: items.map(item => ({ ...structuredClone(item), order: { F: rebaseValues[item.id] } })) };
+      return { ok: true, items: [{ ...structuredClone(items.find(item => item.id === payload.ids[0])), order: { F: '9500' } }] };
     };
     const folder = { id: 'F', name: 'Ordered', orderBy: 'NAME', sortIncrease: true, children: [] };
     state.library.folders = [folder];
@@ -41,18 +44,30 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-eag
     };
     const byName = ids();
     const nameTitle = document.querySelector('#sortSelectButton').title;
-    const nameDrag = dragOver('n1', 'n10');
-    nameDrag.to.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: nameDrag.data }));
-    folder.orderBy = 'MANUAL';
+    state.query.search = '图';
+    renderSortControls();
+    const filteredTitle = document.querySelector('#sortSelectButton').title;
+    const filteredDrag = dragOver('n10', 'n1');
+    filteredDrag.to.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: filteredDrag.data }));
+    state.query.search = '';
+    renderSortControls();
+    const nameDrag = dragOver('n10', 'n1');
+    nameDrag.to.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: nameDrag.data, clientX: nameDrag.box.left + 2, clientY: nameDrag.box.top + 2 }));
+    await until(() => moves.length === 1, 'rebase ' + document.querySelector('#toast').textContent);
+    await until(() => ids()[0] === 'n10', 'rebase regrid');
+    await wait(60);
+    const rebased = { after: ids(), sort: state.sort, orderBy: folder.orderBy };
+    state.sort = 'default';
     renderSortControls(); renderGrid({ preserveScroll: true });
     const manual = ids();
     const manualTitle = document.querySelector('#sortSelectButton').title;
-    const drag = dragOver('n1', 'n2');
+    const drag = dragOver('n2', 'n10');
     drag.to.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: drag.data, clientX: drag.box.left + 2, clientY: drag.box.top + 2 }));
-    await until(() => moves.length === 1, 'move ' + document.querySelector('#toast').textContent + ' marker=' + drag.marker + ' ready=' + state.manualOrdersReady);
-    await until(() => ids()[0] === 'n1', 'regrid');
+    await until(() => moves.length === 2, 'move ' + document.querySelector('#toast').textContent + ' marker=' + drag.marker + ' ready=' + state.manualOrdersReady);
+    await until(() => ids()[0] === 'n2', 'regrid');
     await wait(60);
-    return { byName, nameTitle, nameMarker: nameDrag.marker, manual, manualTitle, manualMarker: drag.marker, move: moves[0], after: ids(), sort: state.sort };
+    return { byName, nameTitle, filteredTitle, filteredMarker: filteredDrag.marker, nameMarker: nameDrag.marker, rebase: moves[0], rebased,
+      manual, manualTitle, manualMarker: drag.marker, move: moves[1], after: ids(), sort: state.sort };
   })()`);
   console.log('EAGLE_FOLDER_ORDER ' + JSON.stringify(result));
   win.destroy(); app.quit();

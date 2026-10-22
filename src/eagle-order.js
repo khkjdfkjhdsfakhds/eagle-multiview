@@ -4,7 +4,8 @@
 // a folder with `orderBy` is sorted by sortData(orderBy) and reversed when its
 // `sortIncrease` is not true; MANUAL compares `order[folderId]` (falling back to
 // the add time) as strings, largest first. Dragging writes a value only for the
-// moved items, between their new neighbours (onDropBoxItem).
+// moved items, between their new neighbours (onDropBoxItem). Dragging while
+// the folder shows another sort (MultiView only) rewrites the whole folder.
 (function exposeEagleOrder(root, factory) {
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
@@ -109,6 +110,16 @@
     return Array.from({ length: count }, (_, index) => fromScaled(middle + (span * BigInt(count - 1 - index)) / BigInt(count), scale));
   }
 
+  // Fresh manual values for a whole folder, in display order: equal-length
+  // integers from `stamp`, so Eagle's string comparison keeps them in line.
+  // `increase` false is a reversed manual folder, where values grow down.
+  function rebaseValues(count, increase = true, stamp = Date.now()) {
+    const base = Math.trunc(Number(stamp));
+    if (!(count > 0)) return [];
+    if (!Number.isSafeInteger(base) || String(base - count).length !== String(base + count).length) throw new Error('无法生成顺序值，请重试');
+    return Array.from({ length: count }, (_, index) => String(increase ? base - index : base + index));
+  }
+
   // The moved block's neighbours once `movedIds` sit before/after `anchorId`.
   function blockNeighbours(ids, movedIds, anchorId, position) {
     const moved = new Set(movedIds);
@@ -121,5 +132,5 @@
     return { block, aboveId: rest[at - 1] ?? null, belowId: rest[at] ?? null };
   }
 
-  return { LABELS, nativeValue, folderOrder, dragSortable, comparator, insertionValues, blockNeighbours };
+  return { LABELS, nativeValue, folderOrder, dragSortable, comparator, insertionValues, rebaseValues, blockNeighbours };
 });

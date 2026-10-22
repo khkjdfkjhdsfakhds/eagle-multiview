@@ -1729,13 +1729,13 @@ function attachManualDrag() {
           if (snapshot) known = window.EagleMVManualOrder.sort(parentId ? trail.at(-2).children : state.library.folders, manualOrder(view,'folders'));
         }
         const order = manualOrder(view,kind);
-        // Folder items reorder in Eagle's own manual order, which Eagle
-        // allows only without a filter or search and while the folder shows
-        // that order (E-11).
+        // Folder items reorder in Eagle's own manual order, never under a
+        // filter or search (E-11). Under another sort the order on screen
+        // becomes that manual order (as MultiView 1.8.3 did; Eagle refuses).
         const eagleItems = kind === 'items' && view.kind === 'folder';
         // Several selected folders have no one order to write into.
         const enabled = kind === 'items' && viewFolderSelection(view) ? false : eagleItems
-          ? supportsManual(view) && !queryFiltersActive(pane.query) && window.EagleMVEagleOrder.dragSortable(libraryFolder(view.id), pane.sort)
+          ? supportsManual(view) && !queryFiltersActive(pane.query) && Boolean(libraryFolder(view.id))
           : supportsManual(view);
         return {id,kind,parentId,paneId,scope:manualScope(view),libraryPath:state.library?.path,
           enabled,
@@ -1793,11 +1793,13 @@ function attachManualDrag() {
 // Reorder folder items the way Eagle's own drag does: only the moved items get
 // a new manual value, between their new neighbours, and the folder switches
 // to its manual order (E-11). Pinned and unpinned items sort apart, so the
-// neighbours come from the moved items' own group.
+// neighbours come from the moved items' own group. Under another sort the
+// whole folder is rewritten instead (submitEagleItemRebase).
 async function submitEagleItemOrder(source, target, position) {
   const folderId = source.scope.slice('folder:'.length);
   const pane = paneById(target.paneId);
   if (!pane) throw new Error('目标栏已关闭，请重新拖动');
+  if (!window.EagleMVEagleOrder.dragSortable(libraryFolder(folderId), target.startSort)) return submitEagleItemRebase(source, target, position, pane, folderId);
   const displayedIds = withActivePane(pane.id, () => target.knownIds.filter(id => {
     const item = itemById(id);
     return item && itemIsPinned(item) === source.pinned;
@@ -1809,19 +1811,46 @@ async function submitEagleItemOrder(source, target, position) {
   const result = await window.eagleMV.moveEagleOrder({ libraryPath: source.libraryPath, folderId, ids: block,
     anchorId: target.id, position, displayedIds, increase: order.increase });
   clearDragUI();
+  acceptEagleItemOrder(folderId, folder, result);
+  toast('顺序已同步到 Eagle');
+}
+
+// Dragging while the folder shows another sort (名称 and so on): the whole
+// folder as shown, with the dragged block moved, becomes its manual order in
+// Eagle, and panes that showed that sort switch to 自定义顺序 (as 1.8.3 did).
+async function submitEagleItemRebase(source, target, position, pane, folderId) {
+  if (pane.hasMore) throw new Error('文件夹素材尚未全部载入，请稍候；超过 3000 个素材时请在 Eagle 顺序下拖动');
+  const folder = libraryFolder(folderId);
+  const order = window.EagleMVEagleOrder.folderOrder(folder, 'manual');
+  if (target.knownIds.length > 200) toast(`正在把 ${target.knownIds.length} 个素材的顺序写入 Eagle…`);
+  const result = await window.eagleMV.moveEagleOrder({ libraryPath: source.libraryPath, folderId, ids: source.ids,
+    anchorId: target.id, position, displayedIds: target.knownIds, increase: order.increase, rebase: true });
+  clearDragUI();
+  acceptEagleItemOrder(folderId, folder, result);
+  for (const candidate of state.panes) withActivePane(candidate.id, () => {
+    if (candidate.currentView.kind !== 'folder' || candidate.currentView.id !== folderId || candidate.sort !== target.startSort) return;
+    candidate.sort = 'manual'; candidate.sortDir = 'auto';
+    sortMemory.remember(state.library.path, descriptorKey(candidate.currentView), 'manual', 'auto', Date.now(), state.library.folders);
+    renderSortControls();
+  });
+  saveSessionState();
+  toast('顺序已同步到 Eagle');
+}
+
+function acceptEagleItemOrder(folderId, folder, result) {
   if (folder && folder.orderBy !== 'MANUAL') { folder.orderBy = 'MANUAL'; folder.sortIncrease = true; }
-  for (const changed of result?.items || []) {
-    for (const candidate of state.panes) {
-      const index = candidate.items.findIndex(item => item.id === changed.id);
-      if (index < 0) continue;
+  const changedById = new Map((result?.items || []).map(item => [item.id, item]));
+  for (const candidate of state.panes) {
+    candidate.items.forEach((item, index) => {
+      const changed = changedById.get(item.id);
+      if (!changed) return;
       candidate.items[index] = changed;
       candidate.itemMap?.set(changed.id, changed);
-    }
+    });
   }
   for (const candidate of state.panes) {
     if (candidate.currentView.kind === 'folder' && candidate.currentView.id === folderId) schedulePaneGridRender(candidate.id);
   }
-  toast('顺序已同步到 Eagle');
 }
 
 function sortedItems() {
@@ -1920,7 +1949,7 @@ function renderSortControls() {
   const folderSort = sortKey === 'default' && folder?.orderBy ? window.EagleMVEagleOrder.LABELS[folder.orderBy] : null;
   const sortName = `${sortOptionLabels[sortKey] || 'Eagle 顺序'}${folderSort ? `（此文件夹在 Eagle 中为“${folderSort}”）` : ''}`;
   const draggable = state.currentView.kind === 'folder'
-    ? supportsManual(state.currentView) && window.EagleMVEagleOrder.dragSortable(folder, sortKey)
+    ? supportsManual(state.currentView) && Boolean(folder) && !queryFiltersActive(state.query)
     : supportsManual(state.currentView);
   if ($('#sortSelectButton')) $('#sortSelectButton').title = draggable
     ? `排序方式：${sortName}。也可直接拖动调整顺序`
