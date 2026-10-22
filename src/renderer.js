@@ -6157,8 +6157,17 @@ function metadataPromptBlock(label, text, kind) {
   if (!text) return '';
   return `<div class="metadata-block">
     <div class="metadata-block-heading"><span class="metadata-label">${label}</span><button type="button" class="metadata-copy" data-metadata-copy="${kind}">复制</button></div>
-    <pre class="metadata-text metadata-prompt-text">${escapeHTML(text)}</pre>
+    <pre class="metadata-text metadata-prompt-text">${metadataPromptTagsHTML(text)}</pre>
   </div>`;
+}
+
+// Each comma-separated tag (with its comma) wraps as one unit, so a tag such
+// as "looking at viewer" never splits across lines. The spans keep the exact
+// text, so copying still returns the original prompt.
+function metadataPromptTagsHTML(text) {
+  return String(text).split(/([^,\s](?:[^,\n]*[^,\s])?,?)/)
+    .map((part, index) => index % 2 ? `<span class="metadata-tag">${escapeHTML(part)}</span>` : escapeHTML(part))
+    .join('');
 }
 
 const METADATA_ZOOM_MIN = 80;

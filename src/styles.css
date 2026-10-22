@@ -2299,7 +2299,8 @@ body.list-hide-added .list-col-added { display: none !important; }
 .metadata-copy { height: 22px; padding: 0 6px; border: 0; border-radius: 4px; background: transparent; color: #6f9fe2; font-size: calc(10px * var(--metadata-zoom, 1)); cursor: pointer; -webkit-user-select: none; user-select: none; }
 .metadata-copy:hover { background: rgba(111, 159, 226, .1); color: var(--accent-text-soft); }
 .metadata-text { max-height: 130px; overflow: auto; margin: 0; padding: 8px; border: 1px solid rgba(247, 248, 248, .07); border-radius: 7px; background: #18191d; color: #d4d5da; font: calc(11px * var(--metadata-zoom, 1))/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; cursor: text; }
-.metadata-prompt-text { max-height: none; overflow: visible; -webkit-user-select: text; user-select: text; cursor: text; }
+.metadata-prompt-text { max-height: none; overflow: visible; font: calc(12px * var(--metadata-zoom, 1))/1.55 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif; -webkit-user-select: text; user-select: text; cursor: text; }
+.metadata-tag { display: inline-block; max-width: 100%; vertical-align: top; }
 .metadata-params { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); gap: 4px 8px; margin: 0; -webkit-user-select: text; user-select: text; cursor: text; }
 .metadata-params dt { overflow: hidden; color: #86878d; font-size: calc(10px * var(--metadata-zoom, 1)); text-overflow: ellipsis; white-space: nowrap; -webkit-user-select: text; user-select: text; cursor: text; }
 .metadata-params dd { min-width: 0; margin: 0; overflow-wrap: anywhere; color: #d4d5da; font-size: calc(10px * var(--metadata-zoom, 1)); -webkit-user-select: text; user-select: text; cursor: text; }

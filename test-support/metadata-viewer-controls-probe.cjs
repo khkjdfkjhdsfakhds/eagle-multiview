@@ -59,6 +59,15 @@ app.on('will-quit', () => fs.rmSync(profile, { recursive: true, force: true }));
     renderGenerationMetadata({ format: 'NovelAI', positive: 'next prompt' });
     assert(zoom() === '150', 'switching content should retain zoom');
 
+    // Tags wrap whole, and the prompt text (copy button and selection) stays the original.
+    const prompt = '1girl, {{artist:ask (askzy)}}, 1.2::looking at viewer::,\\n  , <b>tag</b>,long hair';
+    renderGenerationMetadata({ format: 'NovelAI', positive: prompt });
+    const pre = panel.querySelector('.metadata-prompt-text');
+    const tags = [...pre.querySelectorAll('.metadata-tag')].map(node => node.textContent);
+    assert(JSON.stringify(tags) === JSON.stringify(['1girl,', '{{artist:ask (askzy)}},', '1.2::looking at viewer::,', '<b>tag</b>,', 'long hair']), 'prompt tags: ' + JSON.stringify(tags));
+    assert(pre.textContent === prompt, 'prompt text must stay the original');
+    assert(!/monospace|Menlo/i.test(getComputedStyle(pre).fontFamily), 'prompts use the interface font');
+
     applyMetadataViewerHeight(240, { persist: false });
     handle.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 3, clientX: 980, clientY: 100 }));
     handle.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 3, clientX: 980, clientY: 160 }));
