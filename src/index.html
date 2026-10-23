@@ -445,6 +445,24 @@
       </div>
     </div>
   </div>
+  <div id="addToFolderDialog" class="trash-dialog add-to-folder hidden" role="dialog" aria-modal="true" aria-labelledby="addToFolderTitle">
+    <div class="add-to-folder-card">
+      <div class="add-to-folder-header">
+        <h2 id="addToFolderTitle">添加至文件夹</h2>
+        <button id="addToFolderClose" type="button" class="add-to-folder-close" aria-label="关闭"><img src="eagle-assets/ic-modal-close.svg" alt=""></button>
+      </div>
+      <div class="add-to-folder-search">
+        <input id="addToFolderInput" type="search" maxlength="1024" placeholder="搜索" aria-label="搜索文件夹" aria-controls="addToFolderResults" autocomplete="off" spellcheck="false">
+      </div>
+      <div id="addToFolderResults" class="add-to-folder-results" role="listbox" aria-label="文件夹" aria-multiselectable="true"><div class="add-to-folder-spacer"></div></div>
+      <div id="addToFolderEmpty" class="add-to-folder-empty hidden">尚未建立文件夹</div>
+      <div class="add-to-folder-footer">
+        <label id="addToFolderRemoveLabel" class="add-to-folder-remove"><input id="addToFolderRemove" type="checkbox"><span>添加后，从当前文件夹移除</span></label>
+        <button id="addToFolderSave" type="button" class="primary-button">添加至文件夹</button>
+        <button id="addToFolderCancel" type="button" class="secondary-button">取消</button>
+      </div>
+    </div>
+  </div>
   <div id="folderDialog" class="trash-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="folderDialogTitle">
     <form id="folderDialogForm" class="trash-dialog-card folder-dialog-card">
       <h2 id="folderDialogTitle">新建文件夹</h2>
@@ -508,6 +526,7 @@
   <datalist id="tagSuggestions"></datalist>
   <script src="vendor/pinyinlite_full.min.js"></script>
   <script src="quick-switch.js"></script>
+  <script src="add-to-folder.js"></script>
   <script src="folder-index.js"></script>
   <script src="folder-navigation.js"></script>
   <script src="eagle-logical-path.js"></script>

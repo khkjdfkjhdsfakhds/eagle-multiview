@@ -3438,6 +3438,64 @@ body.web-client .toolbar {
 .quick-switch-tip kbd { color: var(--text); background: rgba(255, 255, 255, .1); border: 0; border-radius: 3px; padding: 1px 4px; }
 .quick-switch-tip-end { margin-left: auto; }
 
+/* 添加至文件夹 (Eagle's .move-folder-modal): a 480px box with a search field,
+   a virtualised list (recent folders, 全部分类, the tree) and a footer with
+   the 从当前文件夹移除 checkbox. It is a div layer, not a <dialog>, so the
+   name prompt (#folderDialog) and the row menu can open above it. */
+.add-to-folder-card { display: flex; flex-direction: column; width: 480px; max-width: calc(100vw - 32px); max-height: calc(100dvh - 32px); overflow: hidden; color: var(--text); background: var(--dialog-bg); border: 1px solid var(--dialog-line); border-radius: 8px; box-shadow: 0 22px 70px rgba(0, 0, 0, .52); font-size: 13px; }
+.add-to-folder-header { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 48px; padding: 0 12px 0 20px; box-shadow: 0 1px 0 var(--line-strong); }
+.add-to-folder-header h2 { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; }
+.add-to-folder-close { flex: 0 0 28px; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 4px; background: transparent; cursor: pointer; display: grid; place-items: center; }
+.add-to-folder-close img { width: 16px; height: 16px; opacity: .7; }
+.add-to-folder-close:hover { background: rgba(255, 255, 255, .06); }
+.add-to-folder-close:hover img { opacity: 1; }
+.add-to-folder-search { flex: none; padding: 12px 12px 0; }
+.add-to-folder-search input { width: 100%; height: 32px; box-sizing: border-box; padding: 0 10px 0 28px; border: 1px solid var(--line-strong); border-radius: 6px; outline: 0; background: rgba(0, 0, 0, .2) url("eagle-assets/ic_search.svg") no-repeat 8px center / 14px; color: var(--text); font-size: 13px; }
+.add-to-folder-search input:focus { border-color: var(--accent); }
+.add-to-folder-search input::placeholder { color: var(--muted-2); }
+.add-to-folder-search input::-webkit-search-cancel-button { display: none; }
+.add-to-folder-results, .add-to-folder-empty { flex: 1 1 auto; min-height: 240px; height: 70vh; max-height: 800px; box-sizing: border-box; border-bottom: 1px solid var(--line-strong); }
+.add-to-folder-results { position: relative; overflow: auto; overscroll-behavior: contain; padding: 5px; cursor: pointer; }
+.add-to-folder-empty { display: flex; align-items: center; justify-content: center; color: var(--muted-2); font-size: 12px; }
+.add-to-folder-spacer { position: relative; }
+.add-to-folder-row { position: absolute; left: 0; right: 0; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 calc(6px + var(--depth, 0) * 20px); border-radius: 6px; color: var(--text); white-space: nowrap; box-sizing: border-box; }
+.add-to-folder-row.active { background: rgba(255, 255, 255, .07); }
+.add-to-folder-row.checked { background: rgba(255, 255, 255, .04); }
+.add-to-folder-row.checked.active { background: rgba(255, 255, 255, .1); }
+.add-to-folder-guide { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--guide-color, rgba(255, 255, 255, .5)); opacity: .25; }
+.add-to-folder-arrow { flex: 0 0 16px; width: 16px; height: 16px; display: grid; place-items: center; border-radius: 3px; }
+.add-to-folder-arrow img { width: 12px; height: 12px; opacity: .55; transform: rotate(90deg); transition: transform 80ms ease; }
+.add-to-folder-row.collapsed .add-to-folder-arrow img { transform: none; }
+.add-to-folder-arrow.empty { visibility: hidden; }
+.add-to-folder-arrow:hover img { opacity: 1; }
+.add-to-folder-row .folder-icon { flex: 0 0 20px; width: 20px; }
+.add-to-folder-row .tree-image-icon { width: 18px; height: 18px; }
+.add-to-folder-clock, .add-to-folder-plus { flex: 0 0 20px; width: 20px; height: 20px; background: currentColor; opacity: .8; -webkit-mask: url("eagle-assets/ic_clock.png") center / 18px no-repeat; mask: url("eagle-assets/ic_clock.png") center / 18px no-repeat; }
+.add-to-folder-plus { -webkit-mask-image: url("eagle-assets/ic-plus.svg"); mask-image: url("eagle-assets/ic-plus.svg"); -webkit-mask-size: 20px; mask-size: 20px; }
+.add-to-folder-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.add-to-folder-name b { font-weight: 600; color: var(--accent-text); }
+.add-to-folder-check, .add-to-folder-more { flex: 0 0 20px; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 4px; }
+.add-to-folder-check { visibility: hidden; }
+.add-to-folder-row.checked .add-to-folder-check { visibility: visible; }
+.add-to-folder-check img { width: 16px; height: 16px; }
+.add-to-folder-more { display: none; }
+.add-to-folder-more img { width: 16px; height: 16px; opacity: .7; }
+.add-to-folder-row.active .add-to-folder-more { display: grid; }
+.add-to-folder-more:hover { background: rgba(255, 255, 255, .08); }
+.add-to-folder-more:hover img { opacity: 1; }
+.add-to-folder-label { position: absolute; left: 0; right: 0; display: flex; align-items: center; justify-content: space-between; padding: 0 8px 0 12px; color: var(--muted-2); font-size: 12px; cursor: default; }
+.add-to-folder-label button { width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: transparent; display: grid; place-items: center; cursor: pointer; }
+.add-to-folder-label button img { width: 16px; height: 16px; opacity: .6; }
+.add-to-folder-label button:hover { background: rgba(255, 255, 255, .06); }
+.add-to-folder-label button:hover img { opacity: 1; }
+.add-to-folder-footer { flex: none; display: flex; align-items: center; gap: 8px; min-height: 52px; padding: 8px 12px; background: rgba(0, 0, 0, .12); flex-wrap: wrap; }
+.add-to-folder-remove { flex: 1 1 160px; display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--muted); font-size: 12px; cursor: pointer; }
+.add-to-folder-remove input { flex: none; margin: 0; accent-color: var(--accent); }
+.add-to-folder-remove span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.add-to-folder-footer button { flex: 0 0 auto; min-height: 30px; padding: 0 14px; white-space: nowrap; }
+.add-to-folder-footer .primary-button { margin-left: auto; }
+.add-to-folder-footer .primary-button:disabled { opacity: .45; cursor: default; }
+
 /* The sidebar's 筛选 box (Eagle's .sidebar-footer #folder-search) stays at
    the bottom of the scrolling sidebar; a filtered tree indents each match by
    its own depth, 20px a level as the tree does. */

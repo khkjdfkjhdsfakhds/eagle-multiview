@@ -6919,7 +6919,7 @@ function clickWithin(event, selector) {
 
 function blockingSurfaceOpen() {
   return Boolean(document.querySelector('.web-copy-dialog[open], .feature-dialog[open]')) ||
-    ['#folderDialog', '#trashDialog', '#duplicateDialog', '#contextMenu', '#webAccessDialog']
+    ['#folderDialog', '#trashDialog', '#duplicateDialog', '#contextMenu', '#webAccessDialog', '#addToFolderDialog']
     .some(selector => !$(selector).classList.contains('hidden'));
 }
 
@@ -8515,6 +8515,14 @@ function closeTopTransientSurface({ selection = true } = {}) {
     closeFolderDialog();
     return { status: BACK_STATUS.HANDLED, action: BACK_ACTION.TRANSIENT, reason: 'folder-dialog' };
   }
+  if (!$('#contextMenu').classList.contains('hidden') && state.contextMenu?.kind === 'add-to-folder-row') {
+    hideContextMenu();
+    return { status: BACK_STATUS.HANDLED, action: BACK_ACTION.TRANSIENT, reason: 'context-menu' };
+  }
+  if (addToFolderOpen()) {
+    closeAddToFolder();
+    return { status: BACK_STATUS.HANDLED, action: BACK_ACTION.TRANSIENT, reason: 'add-to-folder' };
+  }
   if (!$('#webAccessDialog').classList.contains('hidden')) {
     closeWebAccessDialog();
     return { status: BACK_STATUS.HANDLED, action: BACK_ACTION.TRANSIENT, reason: 'web-access-dialog' };
@@ -9331,6 +9339,448 @@ function bindQuickSwitch() {
   });
 }
 
+// 添加至文件夹 (Eagle's AddToFolderController and .move-folder-modal): pick
+// any number of folders for the selected items. The folders every item is
+// already in start checked, and unchecking one takes the items out of it; the
+// checkbox 添加后，从当前文件夹移除 (remembered) takes them out of the folder
+// on screen. Eagle lists its recentMoveFolders on top, the same list ⇧D uses
+// and its API's folder/listRecent returns; the × beside one can only hide it
+// here, since the API cannot edit that list.
+const ADD_TO_FOLDER_REMOVE_KEY = 'eaglemv.addToFolder.removeFromCurrent';
+const ADD_TO_FOLDER_HIDDEN_KEY = 'eaglemv.addToFolder.hiddenRecent';
+const addToFolder = {
+  ids: [],
+  paneId: null,
+  currentFolderId: null,
+  currentScope: [],
+  existing: [],
+  checked: new Set(),
+  expanded: new Set(),
+  showChildren: new Set(),
+  keyword: '',
+  rows: [],
+  tops: [],
+  index: 0,
+  inputTimer: 0,
+  composing: false,
+  rowsFrame: 0,
+  libraryPath: null
+};
+
+function addToFolderOpen() {
+  return !$('#addToFolderDialog').classList.contains('hidden');
+}
+
+function addToFolderHiddenRecent() {
+  try {
+    const map = JSON.parse(localStorage.getItem(ADD_TO_FOLDER_HIDDEN_KEY) || '{}');
+    return new Set(Array.isArray(map?.[state.library?.path]) ? map[state.library.path] : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function setAddToFolderHiddenRecent(ids) {
+  try {
+    const map = JSON.parse(localStorage.getItem(ADD_TO_FOLDER_HIDDEN_KEY) || '{}') || {};
+    map[state.library?.path] = [...ids].slice(0, 200);
+    localStorage.setItem(ADD_TO_FOLDER_HIDDEN_KEY, JSON.stringify(map));
+  } catch {}
+}
+
+function addToFolderRecent() {
+  const hidden = addToFolderHiddenRecent();
+  const seen = new Set();
+  return (state.recentFolders || [])
+    .map(folder => folder?.id && findFolder(state.library?.folders, folder.id))
+    .filter(folder => folder && !hidden.has(folder.id) && !seen.has(folder.id) && seen.add(folder.id))
+    .slice(0, window.EagleMVAddToFolder.RECENT_LIMIT);
+}
+
+function updateAddToFolderRows({ keepIndex = false } = {}) {
+  const api = window.EagleMVAddToFolder;
+  const activeRow = addToFolder.rows[addToFolder.index];
+  addToFolder.rows = api.buildRows({
+    tree: quickSwitchFolderTree(),
+    recent: addToFolderRecent(),
+    keyword: addToFolder.keyword,
+    expanded: addToFolder.expanded,
+    showChildren: addToFolder.showChildren
+  });
+  addToFolder.tops = api.offsets(addToFolder.rows).tops;
+  let index = -1;
+  if (keepIndex && activeRow) {
+    index = addToFolder.rows.findIndex(row => row.type === activeRow.type && row.id === activeRow.id && row.type !== 'separator');
+  }
+  addToFolder.index = index === -1 ? api.firstSelectable(addToFolder.rows) : index;
+  renderAddToFolder();
+}
+
+function addToFolderRowHTML(row, index) {
+  const top = addToFolder.tops[index];
+  const style = `top:${top}px;height:${row.size}px`;
+  if (row.type === 'separator') return '';
+  if (row.type === 'label') {
+    return `<div class="add-to-folder-label" style="${style}">
+      <span>全部分类 (${row.count.toLocaleString('en-US')})</span>
+      <button type="button" data-add-to-folder-new title="新增文件夹" aria-label="新增文件夹">${eagleIcon('ic-sidebar-add.svg', '')}</button>
+    </div>`;
+  }
+  const active = index === addToFolder.index ? ' active' : '';
+  if (row.type === 'create') {
+    return `<div class="add-to-folder-row${active}" role="option" data-add-to-folder-index="${index}" style="${style}">
+      <span class="add-to-folder-plus"></span>
+      <span class="add-to-folder-name">新增文件夹 “${escapeHTML(row.name)}”</span>
+    </div>`;
+  }
+  const checked = addToFolder.checked.has(row.id) ? ' checked' : '';
+  const check = `<span class="add-to-folder-check">${eagleIcon('ic-check.svg', '')}</span>`;
+  if (row.type === 'recent') {
+    return `<div class="add-to-folder-row${active}${checked}" role="option" aria-selected="${Boolean(checked)}" data-add-to-folder-index="${index}" style="${style}">
+      <span class="add-to-folder-clock"></span>
+      <span class="add-to-folder-name">${escapeHTML(row.name)}</span>
+      ${check}
+      <span class="add-to-folder-more" data-add-to-folder-forget title="从最近使用中移除">${eagleIcon('ic-modal-close.svg', '')}</span>
+    </div>`;
+  }
+  const guides = row.guides.map((color, level) => `<span class="add-to-folder-guide" style="left:${14 + level * 20}px${color ? `;--guide-color:${escapeHTML(color)}` : ''}"></span>`).join('');
+  const collapsed = !addToFolder.keyword && !row.expanded ? ' collapsed' : '';
+  return `<div class="add-to-folder-row${active}${checked}${collapsed}" role="option" aria-selected="${Boolean(checked)}" data-add-to-folder-index="${index}" style="${style};--depth:${row.depth}">
+    ${guides}
+    <span class="add-to-folder-arrow${row.hasChildren ? '' : ' empty'}" data-add-to-folder-toggle>${eagleIcon('ic-arrow-right.svg', '')}</span>
+    <span class="folder-icon">${eagleIcon('ic-filter-item-folder.svg')}${folderColorDot(row.entry.folder)}</span>
+    <span class="add-to-folder-name">${quickSwitchHighlight(row.name, addToFolder.keyword)}</span>
+    ${check}
+    <span class="add-to-folder-more" data-add-to-folder-more title="更多">${eagleIcon('ic-more.svg', '')}</span>
+  </div>`;
+}
+
+// Only the rows in view (and a margin) exist; an expanded library has
+// thousands of folders.
+function renderAddToFolderRows() {
+  const box = $('#addToFolderResults');
+  const spacer = box.querySelector('.add-to-folder-spacer');
+  const { rows, tops } = addToFolder;
+  const height = rows.length ? tops[rows.length - 1] + rows.at(-1).size : 0;
+  spacer.style.height = `${height}px`;
+  const { rowAt } = window.EagleMVAddToFolder;
+  const first = Math.max(0, rowAt(tops, box.scrollTop) - 8);
+  const last = Math.min(rows.length, rowAt(tops, box.scrollTop + box.clientHeight) + 9);
+  let html = '';
+  for (let index = first; index < last; index++) html += addToFolderRowHTML(rows[index], index);
+  spacer.innerHTML = html;
+}
+
+function renderAddToFolder() {
+  const none = !addToFolder.rows.some(row => row.type !== 'separator' && row.type !== 'label') && !countFolders(state.library?.folders);
+  $('#addToFolderEmpty').classList.toggle('hidden', !none);
+  $('#addToFolderResults').classList.toggle('hidden', none);
+  $('#addToFolderSave').disabled = !addToFolder.checked.size;
+  renderAddToFolderRows();
+}
+
+function scrollAddToFolderToIndex() {
+  const box = $('#addToFolderResults');
+  const row = addToFolder.rows[addToFolder.index];
+  if (!row) return renderAddToFolderRows();
+  const top = addToFolder.tops[addToFolder.index];
+  if (top < box.scrollTop) box.scrollTop = top;
+  else if (top + row.size > box.scrollTop + box.clientHeight) box.scrollTop = top + row.size - box.clientHeight;
+  renderAddToFolderRows();
+}
+
+function setAddToFolderIndex(index, { scroll = true } = {}) {
+  if (index === addToFolder.index) return;
+  addToFolder.index = index;
+  if (scroll) scrollAddToFolderToIndex();
+  else {
+    for (const row of $('#addToFolderResults').querySelectorAll('[data-add-to-folder-index]')) {
+      row.classList.toggle('active', Number(row.dataset.addToFolderIndex) === index);
+    }
+  }
+}
+
+function focusAddToFolderSearch() {
+  setTimeout(() => { if (addToFolderOpen()) $('#addToFolderInput').focus(); }, 24);
+}
+
+function openAddToFolder(ids, paneId = state.activePaneId) {
+  const uniqueIds = [...new Set(ids || [])].filter(Boolean);
+  if (!uniqueIds.length || !state.library) return false;
+  const pane = paneById(paneId) || activePane();
+  hideContextMenu();
+  if (quickSwitchOpen()) closeQuickSwitch();
+  const items = uniqueIds.map(id => itemById(id));
+  addToFolder.ids = uniqueIds;
+  addToFolder.paneId = pane?.id || state.activePaneId;
+  addToFolder.libraryPath = state.library.path;
+  addToFolder.currentFolderId = pane?.currentView.kind === 'folder' ? pane.currentView.id : null;
+  addToFolder.currentScope = addToFolder.currentFolderId ? paneFolderScope(pane, addToFolder.currentFolderId) : [];
+  // Unloaded items cannot say which folders they share; none start checked
+  // then, so saving cannot take them out of a folder they are not all in.
+  addToFolder.existing = items.every(Boolean) ? window.EagleMVAddToFolder.sharedFolders(items) : [];
+  addToFolder.checked = new Set(addToFolder.existing);
+  // Eagle opens with the first level expanded.
+  addToFolder.expanded = new Set((state.library.folders || []).map(folder => folder.id));
+  addToFolder.showChildren = new Set();
+  addToFolder.keyword = '';
+  const input = $('#addToFolderInput');
+  input.value = '';
+  let remove = false;
+  try { remove = localStorage.getItem(ADD_TO_FOLDER_REMOVE_KEY) === 'true'; } catch {}
+  $('#addToFolderRemove').checked = remove;
+  $('#addToFolderRemoveLabel').classList.toggle('hidden', !addToFolder.currentFolderId);
+  $('#addToFolderDialog').classList.remove('hidden');
+  $('#addToFolderResults').scrollTop = 0;
+  updateAddToFolderRows();
+  input.focus();
+  return true;
+}
+
+function closeAddToFolder() {
+  clearTimeout(addToFolder.inputTimer);
+  $('#addToFolderDialog').classList.add('hidden');
+  if (!$('#contextMenu').classList.contains('hidden') && state.contextMenu?.kind === 'add-to-folder-row') hideContextMenu();
+}
+
+function toggleAddToFolderCheck(row) {
+  if (!row) return;
+  if (row.type === 'create') {
+    createFolderFromAddToFolder({ parentId: null, name: row.name, check: true });
+    return;
+  }
+  if (row.type !== 'folder' && row.type !== 'recent') return;
+  if (addToFolder.checked.has(row.id)) addToFolder.checked.delete(row.id);
+  else addToFolder.checked.add(row.id);
+  renderAddToFolder();
+}
+
+// Eagle's toggleFolder: ⌘⌥ every level, ⌘ the folder's own level, ⌥ the
+// folder and its children; while searching, the arrow forces the children
+// into the results.
+function toggleAddToFolderExpand(row, event = {}) {
+  if (row?.type !== 'folder') return;
+  const expand = !addToFolder.expanded.has(row.id);
+  const set = (ids, value) => { for (const id of ids) value ? addToFolder.expanded.add(id) : addToFolder.expanded.delete(id); };
+  const tree = quickSwitchFolderTree();
+  const primary = event.metaKey || event.ctrlKey;
+  if (addToFolder.keyword) {
+    set([row.id], expand);
+    if (expand) addToFolder.showChildren.add(row.id);
+    else addToFolder.showChildren.delete(row.id);
+  } else if (primary && event.altKey) {
+    set(tree.map(entry => entry.id), expand);
+  } else if (primary) {
+    set(tree.filter(entry => entry.parentId === row.entry.parentId).map(entry => entry.id), expand);
+  } else if (event.altKey) {
+    set([row.id, ...tree.filter(entry => entry.parentId === row.id).map(entry => entry.id)], expand);
+  } else {
+    set([row.id], expand);
+  }
+  updateAddToFolderRows({ keepIndex: true });
+}
+
+function forgetAddToFolderRecent(row) {
+  const hidden = addToFolderHiddenRecent();
+  hidden.add(row.id);
+  setAddToFolderHiddenRecent(hidden);
+  updateAddToFolderRows({ keepIndex: true });
+}
+
+// Folders made here (the + beside 全部分类, a row's 新增子/同层级文件夹, or
+// 新增文件夹 “keyword”) go through the API like any new folder; the list
+// picks them up from the next library snapshot. Only the keyword row checks
+// its folder, as in Eagle.
+async function createFolderFromAddToFolder({ parentId = null, name = null, check = false } = {}) {
+  if (!state.connected) {
+    toast('Eagle 未连接，暂时无法新建文件夹', 3500);
+    return false;
+  }
+  const libraryPath = state.library?.path;
+  let folderName = name;
+  if (folderName === null) {
+    folderName = await requestNameDialog({ title: '新增文件夹', initialValue: '', submitLabel: '新增文件夹', placeholder: '输入文件夹名称' });
+    focusAddToFolderSearch();
+    if (folderName === null) return false;
+  }
+  folderName = String(folderName).trim() || '未命名文件夹';
+  try {
+    const result = await window.eagleMV.createFolder({ name: folderName, parent: parentId, libraryPath });
+    if (!result?.id) throw new Error('Eagle 没有返回新文件夹');
+    if (!addToFolderOpen() || state.library?.path !== libraryPath) return true;
+    if (check) {
+      addToFolder.checked.add(result.id);
+      addToFolder.keyword = '';
+      $('#addToFolderInput').value = '';
+    }
+    if (parentId) addToFolder.expanded.add(parentId);
+    const deadline = Date.now() + 4000;
+    while (addToFolderOpen() && state.library?.path === libraryPath && !findFolder(state.library?.folders, result.id) && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 60));
+    }
+    if (addToFolderOpen()) updateAddToFolderRows({ keepIndex: true });
+    if (result.renamed) toast(`已创建 ${result.name}（同名文件夹已自动编号）`, 3800);
+    return true;
+  } catch (error) {
+    toast(`创建失败：${error.message}`, 4000);
+    return false;
+  } finally {
+    focusAddToFolderSearch();
+  }
+}
+
+async function saveAddToFolder() {
+  if (!addToFolderOpen() || !addToFolder.checked.size) return false;
+  if (state.library?.path !== addToFolder.libraryPath) {
+    closeAddToFolder();
+    return false;
+  }
+  const removeFromCurrent = Boolean(addToFolder.currentFolderId) && $('#addToFolderRemove').checked;
+  // Tree order, as Eagle walks the folders; each lands on top of the recent list.
+  const order = new Map(quickSwitchFolderTree().map((entry, index) => [entry.id, index]));
+  const checked = [...addToFolder.checked].sort((a, b) => (order.get(a) ?? Infinity) - (order.get(b) ?? Infinity));
+  const { add, remove } = window.EagleMVAddToFolder.saveDelta({
+    checked, existing: addToFolder.existing, removeFromCurrent, currentScope: addToFolder.currentScope
+  });
+  const { ids, paneId, libraryPath } = addToFolder;
+  const pane = paneById(paneId);
+  closeAddToFolder();
+  const leavesView = pane && (pane.currentView.kind === 'unfiled'
+    || (pane.currentView.kind === 'folder' && remove.some(id => paneFolderScope(pane).includes(id))));
+  const name = libraryFolder(checked[0])?.name || '目标文件夹';
+  const completed = await mutateSelectionSet(ids, 'folders', { add, remove, autoTags: 'joined' }, '正在添加至文件夹…', paneId, {
+    keepSelection: !leavesView,
+    selectNext: Boolean(leavesView),
+    undo: {
+      message: count => (checked.length === 1
+        ? `${count} 个项目已移动至“${name}”.`
+        : `${count} 个项目已添加至 ${checked.length} 个文件夹。`),
+      duration: 4000
+    }
+  });
+  if (completed && state.library?.path === libraryPath) {
+    const hidden = addToFolderHiddenRecent();
+    for (const id of checked) {
+      hidden.delete(id);
+      markFolderUsed(id, libraryPath);
+    }
+    setAddToFolderHiddenRecent(hidden);
+  }
+  return completed;
+}
+
+function bindAddToFolder() {
+  const dialog = $('#addToFolderDialog');
+  const input = $('#addToFolderInput');
+  const box = $('#addToFolderResults');
+  const applyKeyword = () => {
+    clearTimeout(addToFolder.inputTimer);
+    addToFolder.inputTimer = setTimeout(() => {
+      addToFolder.keyword = input.value;
+      // Eagle's keywordChange: forced-open children reset with each keyword.
+      addToFolder.showChildren.clear();
+      box.scrollTop = 0;
+      updateAddToFolderRows();
+    }, 50);
+  };
+  if (gateFilterComposition) {
+    input.addEventListener('compositionstart', () => { addToFolder.composing = true; });
+    input.addEventListener('compositionend', () => { addToFolder.composing = false; applyKeyword(); });
+  }
+  input.addEventListener('input', () => { if (!addToFolder.composing) applyKeyword(); });
+  input.addEventListener('keydown', event => {
+    if (event.isComposing || event.keyCode === 229) return;
+    const { step } = window.EagleMVAddToFolder;
+    const row = addToFolder.rows[addToFolder.index];
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      setAddToFolderIndex(step(addToFolder.rows, addToFolder.index, event.key === 'ArrowUp' ? -1 : 1));
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      if (row?.type === 'folder' && row.hasChildren && addToFolder.expanded.has(row.id) !== (event.key === 'ArrowRight')) {
+        toggleAddToFolderExpand(row);
+      }
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      if (event.metaKey || event.ctrlKey) {
+        saveAddToFolder();
+        return;
+      }
+      // A keyword typed within the debounce counts.
+      if (input.value !== addToFolder.keyword) {
+        clearTimeout(addToFolder.inputTimer);
+        addToFolder.keyword = input.value;
+        addToFolder.showChildren.clear();
+        updateAddToFolderRows();
+      }
+      toggleAddToFolderCheck(addToFolder.rows[addToFolder.index]);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      closeAddToFolder();
+    }
+    // The workspace's shortcuts must not act behind the dialog.
+    event.stopPropagation();
+  });
+  box.addEventListener('scroll', () => {
+    if (addToFolder.rowsFrame) return;
+    addToFolder.rowsFrame = requestAnimationFrame(() => { addToFolder.rowsFrame = 0; renderAddToFolderRows(); });
+  });
+  // Pointer movement, not mere entry, picks a row (Eagle's hoverFolder).
+  box.addEventListener('mousemove', event => {
+    const target = event.target.closest('[data-add-to-folder-index]');
+    if (target) setAddToFolderIndex(Number(target.dataset.addToFolderIndex), { scroll: false });
+  });
+  // Middle clicks do nothing here (Eagle's preventMiddleClick).
+  box.addEventListener('mousedown', event => { if (event.button === 1) event.preventDefault(); });
+  box.addEventListener('click', event => {
+    if (event.target.closest('[data-add-to-folder-new]')) {
+      event.stopPropagation();
+      createFolderFromAddToFolder({ parentId: null });
+      return;
+    }
+    const target = event.target.closest('[data-add-to-folder-index]');
+    if (!target) return;
+    const row = addToFolder.rows[Number(target.dataset.addToFolderIndex)];
+    event.stopPropagation();
+    if (event.target.closest('[data-add-to-folder-toggle]')) {
+      if (row?.hasChildren) toggleAddToFolderExpand(row, event);
+      focusAddToFolderSearch();
+      return;
+    }
+    if (event.target.closest('[data-add-to-folder-forget]')) {
+      forgetAddToFolderRecent(row);
+      focusAddToFolderSearch();
+      return;
+    }
+    if (event.target.closest('[data-add-to-folder-more]')) {
+      const rect = event.target.closest('[data-add-to-folder-more]').getBoundingClientRect();
+      showContextMenuAt(rect.left, rect.bottom + 4, { kind: 'add-to-folder-row', folderId: row.id, parentId: row.entry?.parentId || null });
+      return;
+    }
+    toggleAddToFolderCheck(row);
+    focusAddToFolderSearch();
+  });
+  box.addEventListener('contextmenu', event => {
+    const target = event.target.closest('[data-add-to-folder-index]');
+    const row = target && addToFolder.rows[Number(target.dataset.addToFolderIndex)];
+    event.preventDefault();
+    event.stopPropagation();
+    if (row?.type !== 'folder') return;
+    showContextMenuAt(event.clientX, event.clientY, { kind: 'add-to-folder-row', folderId: row.id, parentId: row.entry?.parentId || null });
+  });
+  // Clicking anywhere else in the dialog or on the backdrop keeps the search
+  // focused (Eagle's focusSeach); the backdrop does not close it.
+  dialog.addEventListener('click', event => {
+    if (!event.target.closest('button, input, label')) focusAddToFolderSearch();
+  });
+  $('#addToFolderRemove').addEventListener('change', event => {
+    try { localStorage.setItem(ADD_TO_FOLDER_REMOVE_KEY, String(event.target.checked)); } catch {}
+    focusAddToFolderSearch();
+  });
+  $('#addToFolderSave').addEventListener('click', () => saveAddToFolder());
+  $('#addToFolderCancel').addEventListener('click', () => closeAddToFolder());
+  $('#addToFolderClose').addEventListener('click', () => closeAddToFolder());
+}
+
 function importResultMessage(result, pending = 0) {
   const unknown = result.unknown?.length || 0;
   const notSubmitted = result.notSubmitted?.length || 0;
@@ -9964,6 +10414,12 @@ function contextMenuMarkup(data) {
   if (data.kind === 'new-window-menu') return newWindowMenuMarkup();
   if (data.kind === 'list-columns') return listColumnsMenuMarkup();
   if (data.kind === 'inspector-export') return contextMenuRow({ icon: 'export', label: window.eagleMV.platform === 'web' ? '下载到此设备' : '导出到计算机', action: 'inspector-export' });
+  if (data.kind === 'add-to-folder-row') {
+    return [
+      contextMenuRow({ icon: 'folder', label: '新增子文件夹', action: 'add-to-folder-create', payload: { parentId: data.folderId } }),
+      contextMenuRow({ icon: 'folder', label: '新增同层级文件夹', action: 'add-to-folder-create', payload: { parentId: data.parentId || null } })
+    ].join('');
+  }
   if (data.kind === 'shortcut-folder-picker') {
     return `<div class="context-shortcut-picker">${contextFolderPicker(data.pickerAction || 'add-folder')}</div>`;
   }
@@ -10025,7 +10481,6 @@ function contextMenuMarkup(data) {
   const one = data.ids.length === 1;
   const currentFolder = state.currentView.kind === 'folder' ? state.currentView.id : null;
   const finderLabel = window.eagleMV.platform === 'darwin' ? '在访达中打开' : '在文件资源管理器中显示';
-  const folderEntries = contextFolderPicker('add-folder');
   const moveEntries = currentFolder ? contextFolderPicker('move-folder') : '';
   const ratingEntries = [0, 1, 2, 3, 4, 5].map(rating => contextMenuRow({ icon: 'more', label: rating ? `${'★'.repeat(rating)}（${rating} 星）` : '未评分', action: 'rating', payload: { rating } })).join('');
   const moreEntries = [
@@ -10058,7 +10513,7 @@ function contextMenuMarkup(data) {
     ...(one ? [openItemLocationMenuMarkup(data.ids[0], data.paneId)] : []),
     '<div class="context-menu-separator"></div>',
     contextMenuRow({ icon: 'folder', label: '添加至上次使用的文件夹…', shortcut: '⇧ D', action: 'last-folder', disabled: !state.recentFolders?.length }),
-    contextMenuRow({ icon: 'folder', label: '添加至文件夹…', shortcut: '⌘ ⇧ J', submenu: folderEntries }),
+    contextMenuRow({ icon: 'folder', label: '添加至文件夹…', shortcut: '⌘ ⇧ J', action: 'add-to-folder-dialog' }),
     ...(currentFolder ? [contextMenuRow({ icon: 'folder', label: '移动到文件夹…', submenu: moveEntries })] : []),
     ...(hasCapability('export') ? [contextMenuRow({ icon: 'export', label: window.eagleMV.platform === 'web' ? '下载到此设备' : '导出', action: 'export' })] : []),
     ...(hasCapability('share') ? [contextMenuRow({ icon: 'share', label: '分享', action: 'share' })] : []),
@@ -10246,6 +10701,8 @@ async function executeContextAction(action, payload) {
   if (!data) return;
   if (action.startsWith('tm-')) return executeTagManagerMenuAction(action, payload, data);
   if (action === 'swap-panes') return swapRecentPanes(payload.paneIds);
+  if (action === 'add-to-folder-create') return createFolderFromAddToFolder({ parentId: payload.parentId || null });
+  if (action === 'add-to-folder-dialog') return openAddToFolder(data.ids || [], data.paneId);
   if (action === 'inspector-export') return exportItems(data.ids || []);
   if (action === 'set-folder-cover') return setFolderCover(payload.folderId, data.ids?.[0], data);
   if (action === 'reset-folder-cover') return setFolderCover(payload.folderId, null, data);
@@ -10365,6 +10822,8 @@ function runMenuCommand(payload = {}) {
   const activeItemId = previewOpen && state.previewId ? state.previewId : selectedIds[0];
   const singleItemId = state.previewId || (state.selected.size === 1 ? [...state.selected][0] : null);
   const report = error => toast(`操作失败：${error.message}`, 4000);
+  // Like Eagle's modal, the 添加至文件夹 dialog takes no menu commands.
+  if (addToFolderOpen()) return;
   switch (command) {
     case 'switch-library': return openLibraryPopover();
     case 'new-menu': $('#newButton')?.click(); return;
@@ -10422,7 +10881,8 @@ function runMenuCommand(payload = {}) {
         toast('请在具体文件夹中使用“移动到文件夹”', 3500);
         return;
       }
-      showFolderAssignmentPicker(selectedIds, { action: payload.action === 'move-folder' ? 'move-folder' : 'add-folder' });
+      if (payload.action === 'move-folder') showFolderAssignmentPicker(selectedIds, { action: 'move-folder' });
+      else openAddToFolder(selectedIds);
       return;
     case 'last-folder': {
       if (previewOpen || !selectedIds.length) return;
@@ -13768,6 +14228,7 @@ function bindEvents() {
   }
   for (const kind of Object.keys(tagEditors)) bindTagEditor(kind);
   bindQuickSwitch();
+  bindAddToFolder();
   bindSidebarFilter();
   $('#colorFilter').addEventListener('click', event => {
     const swatch = event.target.closest('[data-filter-color]');
@@ -14383,7 +14844,7 @@ function bindEvents() {
     }
     if (!editable && !previewOpen && primaryKey && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'j' && selectedIds.length) {
       event.preventDefault();
-      showFolderAssignmentPicker(selectedIds);
+      openAddToFolder(selectedIds);
       return;
     }
     if (!editable && !previewOpen && !primaryKey && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'd' && selectedIds.length) {
@@ -15181,6 +15642,7 @@ async function applyLibraryChange(payload) {
     renderQueryControls();
     state.inspectorDirty = false;
     if (state.textSession) state.textSession.dirty = false;
+    closeAddToFolder();
     closePreview({ commitSelection: false, skipDiscard: true });
     await loadLibraryExtras();
     renderQueryControls();
@@ -15195,6 +15657,7 @@ async function applyLibraryChange(payload) {
   if (libraryChangeIsSuperseded(payload)) return;
   reconciliation = reconcileLibraryChangePanes();
   renderReconciledLibraryPanes();
+  if (addToFolderOpen()) updateAddToFolderRows({ keepIndex: true });
 
   if (reconciliation.missingFolderIds.length) {
     const confirmation = await confirmMissingCurrentFolders(reconciliation.missingFolderIds, payload);

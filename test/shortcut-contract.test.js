@@ -169,7 +169,7 @@ test('advertised Eagle item shortcuts have exact non-conflicting keyboard handle
   assert.ok(renderer.includes("primaryKey && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'v'"));
   assert.ok(renderer.includes('pasteTagsToItems(selectedIds)'));
   assert.ok(renderer.includes("primaryKey && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'j'"));
-  assert.ok(renderer.includes('showFolderAssignmentPicker(selectedIds)'));
+  assert.ok(renderer.includes('openAddToFolder(selectedIds)'));
   assert.ok(renderer.includes("!primaryKey && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'd'"));
   assert.ok(renderer.includes("primaryKey && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'd'"));
 });
