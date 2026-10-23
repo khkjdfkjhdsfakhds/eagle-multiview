@@ -1733,8 +1733,10 @@ function attachManualDrag() {
         // filter or search (E-11). Under another sort the order on screen
         // becomes that manual order (as MultiView 1.8.3 did; Eagle refuses).
         const eagleItems = kind === 'items' && view.kind === 'folder';
-        // Several selected folders have no one order to write into.
-        const enabled = kind === 'items' && viewFolderSelection(view) ? false : eagleItems
+        // Several selected folders have no one order to write into, and
+        // searched folder cards come from different parents.
+        const searchedCards = kind === 'folders' && node.matches('.folder-card') && folderSearchActive();
+        const enabled = searchedCards || (kind === 'items' && viewFolderSelection(view)) ? false : eagleItems
           ? supportsManual(view) && !queryFiltersActive(pane.query) && Boolean(libraryFolder(view.id))
           : supportsManual(view);
         return {id,kind,parentId,paneId,scope:manualScope(view),libraryPath:state.library?.path,
@@ -2073,8 +2075,34 @@ function currentFolder() {
   return state.currentView.kind === 'folder' ? findFolder(state.library?.folders, state.currentView.id) : null;
 }
 
+// Folders a search turns up (a MultiView addition; Eagle lists only items):
+// in 全部 and the library root every folder, in a folder its whole subtree,
+// whose name holds every search term, in sidebar order. Searching a folder's
+// name thus shows the folder itself next to the items it holds.
+function searchedFolders(keyword) {
+  const terms = keyword.split(/\s+/).filter(Boolean);
+  const kind = state.currentView.kind;
+  const scope = kind === 'folder' ? currentFolder()?.children || [] : state.library.folders || [];
+  const found = [];
+  const walk = (folders, parentId) => {
+    for (const folder of orderedTreeFolders(folders, parentId)) {
+      const name = String(folder.name || '').toLocaleLowerCase('zh-CN');
+      if (terms.every(term => name.includes(term))) found.push(folder);
+      if (folder.children?.length) walk(folder.children, folder.id);
+    }
+  };
+  walk(scope, kind === 'folder' ? state.currentView.id : null);
+  return found;
+}
+
+function folderSearchActive() {
+  return Boolean(state.library && state.query.search.trim()) && !viewFolderSelection()
+    && ['all', 'root', 'folder'].includes(state.currentView.kind);
+}
+
 function visibleChildFolders() {
   if (!state.library) return [];
+  if (folderSearchActive()) return searchedFolders(state.query.search.trim().toLocaleLowerCase('zh-CN'));
   let folders;
   // 最近使用 filters by the search box like every other folder list (B1-08).
   if (state.currentView.kind === 'recent') folders = state.recentFolders || [];
@@ -3332,10 +3360,13 @@ function restoreFolderCoverMenu(folderId) {
     payload: { folderId }, disabled: !state.connected || !state.folderCoversReady });
 }
 
-function folderCardMarkup(folder) {
+// With `path`, a searched folder from anywhere in the scope: the card's
+// tooltip names where it sits, to tell same-named folders apart.
+function folderCardMarkup(folder, { path = false } = {}) {
   const childCount = (folder.children || []).length;
   const directCount = Number(folder.imageCount) || 0;
-  return `<article class="folder-card ${state.selectedFolderCard === folder.id ? 'selected' : ''}" data-open-folder="${escapeHTML(folder.id)}" data-folder-node-id="${escapeHTML(folder.id)}" draggable="true" tabindex="0">
+  const where = path ? findFolderPath(state.library?.folders, folder.id).map(entry => entry.name).join(' / ') : '';
+  return `<article class="folder-card ${state.selectedFolderCard === folder.id ? 'selected' : ''}" data-open-folder="${escapeHTML(folder.id)}" data-folder-node-id="${escapeHTML(folder.id)}" draggable="true" tabindex="0"${where ? ` title="${escapeHTML(where)}"` : ''}>
     <div class="folder-thumbnail">
       <span class="folder-sheet folder-sheet-back" aria-hidden="true"></span>
       <span class="folder-sheet folder-sheet-middle" aria-hidden="true"></span>
@@ -4119,9 +4150,11 @@ function renderGrid({ preserveScroll = true } = {}) {
   emptyState.querySelector('p').textContent = emptyText;
   $('#emptyRetryButton').classList.toggle('hidden', !state.errorMessage);
   $('#emptyState').classList.toggle('hidden', items.length > 0 || folders.length > 0 || state.loading);
+  // A search lists matching folders from the whole scope, not just children.
+  const searchedFolderCards = folderSearchActive();
   const folderSection = folders.length
-    ? `<button type="button" class="grid-section-heading grid-section-toggle" data-toggle-subfolders aria-expanded="${subfoldersCollapsed ? 'false' : 'true'}" title="${subfoldersCollapsed ? '展开子文件夹' : '收起子文件夹'}"><span>${uiIcon('chevronRight', 'grid-section-chevron')}子文件夹</span><span>${folders.length.toLocaleString()}</span></button>`
-      + (subfoldersCollapsed ? '' : `<div class="folder-grid">${folders.map(folderCardMarkup).join('')}</div>`)
+    ? `<button type="button" class="grid-section-heading grid-section-toggle" data-toggle-subfolders aria-expanded="${subfoldersCollapsed ? 'false' : 'true'}" title="${subfoldersCollapsed ? '展开' : '收起'}${searchedFolderCards ? '文件夹' : '子文件夹'}"><span>${uiIcon('chevronRight', 'grid-section-chevron')}${searchedFolderCards ? '文件夹' : '子文件夹'}</span><span>${folders.length.toLocaleString()}</span></button>`
+      + (subfoldersCollapsed ? '' : `<div class="folder-grid">${folders.map(folder => folderCardMarkup(folder, { path: searchedFolderCards })).join('')}</div>`)
     : '';
   // Every layout carries its own class (including the default) so the CSS can
   // target one mode instead of excluding all the others.

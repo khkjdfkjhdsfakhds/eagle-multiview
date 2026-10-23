@@ -55,6 +55,25 @@ test('metadata index searches Eagle fields and embedded prompt text together', a
   }
 });
 
+test('metadata index also matches the names and descriptions of an item\'s folders, term by term', async t => {
+  const items = [
+    { id: 'one', name: 'cat-photo', ext: 'png', tags: [], folders: ['memes'], modificationTime: 1 },
+    { id: 'two', name: 'dog-photo', ext: 'png', tags: [], folders: ['other'], modificationTime: 2 },
+    { id: 'three', name: 'plain', ext: 'png', tags: [], folders: [], modificationTime: 3 }
+  ];
+  const { index } = await makeIndex(t, items, new Map());
+  const folders = new Map([['memes', '表情包\nReaction Images'], ['other', '其他']]);
+  const folderText = item => (item.folders || []).map(id => folders.get(id) || '').join('\n');
+  const ids = async (query, options = {}) => (await index.search(query, { limit: 10, ...options })).data.map(item => item.id);
+  assert.deepEqual(await ids('表情包'), [], 'without a folder lookup only the item\'s own text counts');
+  assert.deepEqual(await ids('表情包', { folderText }), ['one']);
+  assert.deepEqual(await ids('reaction', { folderText }), ['one'], 'descriptions count, case-insensitively');
+  // Terms may match different fields: one in the folder, one in the name.
+  assert.deepEqual(await ids('表情包 cat', { folderText }), ['one']);
+  assert.deepEqual(await ids('表情包 dog', { folderText }), []);
+  assert.deepEqual(await index.searchIds('photo 其他', { folderText }), ['two']);
+});
+
 test('metadata index paginates and persists across reloads', async t => {
   const items = Array.from({ length: 5 }, (_, index) => ({
     id: `item-${index}`, name: `image-${index}`, ext: 'png', tags: [], folders: [], modificationTime: index + 1

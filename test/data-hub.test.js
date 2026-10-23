@@ -561,6 +561,37 @@ test('default search uses the ready metadata index while preserving Eagle constr
   assert.equal(page.metadataIndexed, true);
 });
 
+test('search matches the names and descriptions of an item\'s folders, as Eagle\'s default search scope does', async () => {
+  class QueryClient {
+    static matchesSearchConstraints() { return true; }
+  }
+  let lookup = null;
+  const metadataSearchIndex = {
+    ready: true,
+    libraryPath: '/library',
+    async search(_text, options) { lookup = options.folderText; return { data: [], total: 0, nextOffset: 0, hasMore: false }; },
+    async searchIds(_text, options) { lookup = options.folderText; return []; },
+    on() { return () => {}; }
+  };
+  const hub = new DataHub(new QueryClient(), { metadataSearchIndex });
+  hub.library = { path: '/library', folders: [
+    { id: 'P', name: '素材', children: [{ id: 'M', name: '表情包', description: 'Reaction images', children: [] }] }
+  ] };
+  await hub.query({ search: '表情包', offset: 0, limit: 20 });
+  assert.equal(lookup({ folders: ['M', 'gone'] }), '表情包\nReaction images');
+  assert.equal(lookup({ folders: [] }), '');
+  lookup = null;
+  await hub.viewIds({ search: '表情包' });
+  assert.equal(lookup({ folders: ['P'] }), '素材');
+  // A renamed folder counts at once: the lookup follows the tree object.
+  hub.library = { ...hub.library, folders: [{ id: 'P', name: '图片', children: [] }] };
+  assert.equal(lookup({ folders: ['P'] }), '图片');
+  // Imports Eagle has not indexed yet follow the same rule.
+  hub.setSupplementalItems('/library', [{ id: 'fresh', name: 'x', folders: ['P'], modificationTime: 1 }]);
+  assert.equal(hub.supplementalMatches(hub.supplementalItems.get('fresh'), { search: '图片' }), true);
+  assert.equal(hub.supplementalMatches(hub.supplementalItems.get('fresh'), { search: '图片 y' }), false);
+});
+
 test('locateItem counts not-yet-indexed imports ahead of the Eagle order', async () => {
   class LocateClient {
     static matchesSearchConstraints(item, query) {
