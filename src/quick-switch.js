@@ -1,6 +1,7 @@
 'use strict';
 
-// Matching for the ⌘J quick switcher (Eagle's quick-search-modal): folder,
+// Matching for the ⌘J quick switcher (Eagle's quick-search-modal) and the
+// sidebar's 筛选 box (Eagle's filterSidebarItem): folder,
 // tag and smart folder names are ranked by Eagle's string_score against the
 // name and each of its pinyin readings, and the matched letters are bolded
 // with Eagle's fuzzy_match. Eagle also folds traditional into simplified
@@ -85,21 +86,33 @@
     return [folded, ...new Set(readings)];
   }
 
-  // Entries whose name scores above 0, best first (ties keep list order).
-  // Without a keyword the list is returned as it is.
-  function rank(entries, keyword, nameOf = entry => entry.name) {
-    const list = Array.isArray(entries) ? entries : [];
-    if (!keyword) return list.slice();
+  function scored(entries, keyword, nameOf) {
     const word = fold(keyword).replace(/ /g, '');
-    return list
+    return entries
       .map((entry, index) => ({
         entry,
         index,
         score: Math.max(...searchStrings(nameOf(entry), keyword).map(text => score(text, word)))
       }))
-      .filter(match => match.score > 0)
+      .filter(match => match.score > 0);
+  }
+
+  // Entries whose name scores above 0, best first (ties keep list order).
+  // Without a keyword the list is returned as it is.
+  function rank(entries, keyword, nameOf = entry => entry.name) {
+    const list = Array.isArray(entries) ? entries : [];
+    if (!keyword) return list.slice();
+    return scored(list, keyword, nameOf)
       .sort((a, b) => b.score - a.score || a.index - b.index)
       .map(match => match.entry);
+  }
+
+  // The same matching in list order: the sidebar's 筛选 box (Eagle's
+  // filterSidebarItem) keeps the tree order instead of ranking.
+  function filter(entries, keyword, nameOf = entry => entry.name) {
+    const list = Array.isArray(entries) ? entries : [];
+    if (!keyword) return list.slice();
+    return scored(list, keyword, nameOf).map(match => match.entry);
   }
 
   // Eagle's fuzzy_match: the letters of the keyword found in order in the
@@ -122,5 +135,5 @@
     return position === search.length ? runs : null;
   }
 
-  return { fold, cartesianProduct, score, searchStrings, rank, highlight };
+  return { fold, cartesianProduct, score, searchStrings, rank, filter, highlight };
 });

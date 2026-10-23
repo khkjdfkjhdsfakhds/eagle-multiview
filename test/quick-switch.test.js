@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { score, searchStrings, rank, highlight, cartesianProduct } = require('../src/quick-switch.js');
+const { score, searchStrings, rank, filter, highlight, cartesianProduct } = require('../src/quick-switch.js');
 
 const names = list => list.map(entry => entry.name);
 
@@ -40,6 +40,15 @@ test('accents fold, long names skip pinyin, and an empty keyword keeps the list 
   assert.notEqual(rank(list, ''), list, 'a copy, so callers may prepend to it');
 });
 
+test('the sidebar filter matches the same way but keeps the list order', () => {
+  const tree = [{ name: '动物 猫' }, { name: 'Mountain' }, { name: '猫图' }, { name: 'other' }];
+  assert.deepEqual(names(rank(tree, 'mao')), ['猫图', '动物 猫']);
+  assert.deepEqual(names(filter(tree, 'mao')), ['动物 猫', '猫图']);
+  assert.deepEqual(names(filter(tree, 'MT')), ['Mountain', '猫图']);
+  assert.deepEqual(filter(tree, ''), tree);
+  assert.deepEqual(filter(tree, ' '), [], 'a keyword of spaces matches nothing, as in Eagle');
+});
+
 test('equal scores keep the tree order', () => {
   const list = [{ name: 'ab', id: 1 }, { name: 'ab', id: 2 }, { name: 'ab', id: 3 }];
   assert.deepEqual(rank(list, 'ab').map(entry => entry.id), [1, 2, 3]);
@@ -68,4 +77,7 @@ test('the panel ships with the vendored pinyin table and its licence notice', ()
   assert.match(read('src/vendor/pinyinlite_full.min.js'), /^\/\*! pinyinlite 1\.2\.1 .*MIT License/);
   assert.match(read('THIRD_PARTY_NOTICES.md'), /pinyinlite/);
   assert.match(read('main.js'), /label: '切换文件夹', accelerator: 'CmdOrCtrl\+J', click: send\('quick-switch'\)/);
+  assert.match(read('main.js'), /\{ label: '筛选侧栏项目', click: send\('filter-folders'\) \}/);
+  assert.match(read('src/renderer.js'), /if \(!editable && !primaryKey && event\.shiftKey && event\.altKey && event\.code === 'KeyF'\) \{\s*event\.preventDefault\(\);\s*if \(!blockingSurfaceOpen\(\) && !document\.querySelector\('dialog\[open\]'\)\) focusSidebarFilter\(\);/);
+  assert.match(html, /<div class="sidebar-footer">\s*<input id="sidebarFilterInput" type="search"[^>]*placeholder="筛选"/);
 });

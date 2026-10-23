@@ -1407,6 +1407,8 @@ function setupMenu() {
       submenu: [
         { label: '搜索…', accelerator: 'CmdOrCtrl+F', click: send('search') },
         { label: '在“全部”搜索…', accelerator: 'CmdOrCtrl+Alt+F', click: send('search-all') },
+        // Eagle's ⌥⇧F has no ⌘, so the page takes it outside text fields.
+        { label: '筛选侧栏项目', click: send('filter-folders') },
         { type: 'separator' },
         {
           label: '筛选器',

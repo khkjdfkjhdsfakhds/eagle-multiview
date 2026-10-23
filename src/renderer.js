@@ -4992,6 +4992,60 @@ function reconcileFolderTreeNode(node, folder) {
   return 1 + branch.rows;
 }
 
+// The sidebar's 筛选 box (Eagle's #folder-search, 查找 › 筛选侧栏项目 ⌥⇧F):
+// one keyword per window, emptied when another library opens, as Eagle
+// resets folderKeyword on loading a library.
+let sidebarFilter = '';
+let sidebarFilterLibrary = null;
+
+function sidebarFilterKeyword() {
+  if (sidebarFilterLibrary !== state.library?.path) {
+    sidebarFilterLibrary = state.library?.path ?? null;
+    sidebarFilter = '';
+    const input = $('#sidebarFilterInput');
+    if (input) input.value = '';
+  }
+  return sidebarFilter;
+}
+
+function sidebarFilterRowHTML({ folder, depth }, keyword) {
+  const children = folder.children || [];
+  return `<div class="folder-node folder-filter-node" style="--filter-depth:${depth}">
+    <button class="folder-row ${folderInSelection(folder.id) ? 'active' : ''}" data-folder-id="${escapeHTML(folder.id)}" data-folder-node-id="${escapeHTML(folder.id)}" draggable="true" data-folder-name="${escapeHTML(folder.name)}" title="${escapeHTML(folder.name)}" aria-expanded="${children.length ? 'true' : 'false'}">
+      ${children.length ? `<span class="folder-toggle" data-toggle-folder="${escapeHTML(folder.id)}">${eagleIcon('ic-arrow-right.svg', 'disclosure-icon expanded')}</span>` : '<span class="folder-toggle spacer"></span>'}
+      <span class="folder-icon">${eagleIcon('ic-filter-item-folder.svg')}${folderColorDot(folder)}</span><span class="folder-name">${quickSwitchHighlight(folder.name, keyword)}</span>${folderLockBadge(folder)}
+      ${folderCountBadge(folderTreeCount(folder, children.length > 0))}
+    </button>
+  </div>`;
+}
+
+function focusSidebarFilter() {
+  const input = $('#sidebarFilterInput');
+  input.focus();
+  input.select();
+}
+
+function bindSidebarFilter() {
+  const input = $('#sidebarFilterInput');
+  let timer = 0;
+  let composing = false;
+  // Eagle's ng-model debounce: 50 ms while typing, at once on blur.
+  const apply = (delay = 50) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (input.value === sidebarFilter) return;
+      sidebarFilter = input.value;
+      renderFolderTree();
+    }, delay);
+  };
+  if (gateFilterComposition) {
+    input.addEventListener('compositionstart', () => { composing = true; });
+    input.addEventListener('compositionend', () => { composing = false; apply(); });
+  }
+  input.addEventListener('input', () => { if (!composing) apply(); });
+  input.addEventListener('blur', () => { if (!composing) apply(0); });
+}
+
 function renderFolderTree() {
   if (!state.library) return;
   // The sidebar highlights the pane the user is in, even when a background
@@ -5012,13 +5066,26 @@ function renderFolderTree() {
   }).join('');
   const smartFolderRows = folders => (folders || []).reduce((rows, folder) => rows + 1
     + (folder.children?.length && state.expandedFolders.has(folder.id) ? smartFolderRows(folder.children) : 0), 0);
-  const smartHTML = smartFolderHTML(state.library.smartFolders || []);
+  const keyword = sidebarFilterKeyword();
+  const nameHTML = name => (keyword ? quickSwitchHighlight(name, keyword) : escapeHTML(name));
+  const smartHTML = keyword
+    ? window.EagleMVQuickSwitch.filter(quickSwitchSmartTree(), keyword).map(entry => {
+      const folder = findFolder(state.library.smartFolders, entry.id) || entry;
+      return `<div class="folder-node folder-filter-node" style="--filter-depth:${entry.depth}">
+        <button class="folder-row ${state.currentView.kind === 'smart' && state.currentView.id === folder.id ? 'active' : ''}" data-smart-folder-id="${escapeHTML(folder.id)}" data-folder-name="${escapeHTML(folder.name)}" title="${escapeHTML(folder.name)}">
+          ${folder.children?.length ? `<span class="folder-toggle" data-toggle-folder="${escapeHTML(folder.id)}">${eagleIcon('ic-arrow-right.svg', 'disclosure-icon expanded')}</span>` : '<span class="folder-toggle spacer"></span>'}
+          <span class="folder-icon smart">${uiIcon('smart')}</span><span class="folder-name">${nameHTML(folder.name)}</span>
+          ${folderCountBadge(folder.imageCount)}
+        </button>
+      </div>`;
+    }).join('')
+    : smartFolderHTML(state.library.smartFolders || []);
   const quickEntries = quickAccessEntries();
   const quickHTML = quickEntries.map(folder => folder.quickType === 'smart'
     ? `<button class="folder-row ${state.currentView.kind === 'smart' && state.currentView.id === folder.id ? 'active' : ''}" data-smart-folder-id="${escapeHTML(folder.id)}" data-folder-name="${escapeHTML(folder.name)}" title="${escapeHTML(folder.name)}">
-      <span class="folder-toggle spacer"></span><span class="folder-icon smart">${uiIcon('smart')}</span><span class="folder-name">${escapeHTML(folder.name)}</span></button>`
+      <span class="folder-toggle spacer"></span><span class="folder-icon smart">${uiIcon('smart')}</span><span class="folder-name">${nameHTML(folder.name)}</span></button>`
     : `<button class="folder-row ${state.currentView.kind === 'folder' && state.currentView.id === folder.id ? 'active' : ''}" data-folder-id="${escapeHTML(folder.id)}" data-folder-node-id="${escapeHTML(folder.id)}" draggable="true" data-folder-name="${escapeHTML(folder.name)}">
-      <span class="folder-toggle spacer"></span><span class="folder-icon">${eagleIcon('ic-filter-item-folder.svg')}${folderColorDot(folder)}</span><span class="folder-name">${escapeHTML(folder.name)}</span>${folderLockBadge(folder)}${folderCountBadge(folder.imageCount)}</button>`).join('');
+      <span class="folder-toggle spacer"></span><span class="folder-icon">${eagleIcon('ic-filter-item-folder.svg')}${folderColorDot(folder)}</span><span class="folder-name">${nameHTML(folder.name)}</span>${folderLockBadge(folder)}${folderCountBadge(folder.imageCount)}</button>`).join('');
   // Everything above the folder section: special rows, quick access, smart
   // folders. Small, so it is redrawn as one piece when any of it changes.
   const head = `
@@ -5035,6 +5102,17 @@ function renderFolderTree() {
     `;
   const label = `文件夹 (${countFolders(state.library.folders)})`;
   attachFolderDragTargets();
+  // 筛选: every matching folder in sidebar order at its own depth, its
+  // branch shown open; a section without matches loses its label. Drawn
+  // whole; clearing the box rebuilds the row-by-row tree.
+  if (keyword) {
+    const matches = window.EagleMVQuickSwitch.filter(quickSwitchFolderTree(), keyword);
+    tree.innerHTML = `${head}${matches.length ? `<div class="folder-section-label">${label}</div>` : ''}${matches.map(entry => sidebarFilterRowHTML(entry, keyword)).join('')}`;
+    folderTreeLabel = null;
+    folderTreeHead = '';
+    folderTreeLibraryPath = null;
+    return;
+  }
   if (folderTreeLabel?.parentNode === tree && folderTreeLibraryPath === state.library.path) {
     if (head !== folderTreeHead) {
       while (tree.firstChild !== folderTreeLabel) tree.firstChild.remove();
@@ -5064,6 +5142,8 @@ function toggleFolder(id) {
 function renderFolderBranch(id) {
   if (!state.library) return;
   if (renderingBackgroundPane()) return withActivePane(foregroundPaneId, () => renderFolderBranch(id));
+  // A filtered sidebar shows every match open whatever the toggles say.
+  if (sidebarFilterKeyword()) return renderFolderTree();
   const tree = $('#folderTree');
   const row = folderTreeLabel?.parentNode === tree && folderTreeLibraryPath === state.library.path
     ? tree.querySelector(`.folder-node > .folder-row[data-folder-node-id="${CSS.escape(id)}"]`) : null;
@@ -10297,6 +10377,7 @@ function runMenuCommand(payload = {}) {
       return;
     case 'search': $('#searchInput').focus(); return;
     case 'quick-switch': toggleQuickSwitch(); return;
+    case 'filter-folders': focusSidebarFilter(); return;
     case 'search-all':
       if (navigate({ kind: 'all' }) !== false) requestAnimationFrame(() => $('#searchInput').focus());
       return;
@@ -13654,6 +13735,7 @@ function bindEvents() {
   }
   for (const kind of Object.keys(tagEditors)) bindTagEditor(kind);
   bindQuickSwitch();
+  bindSidebarFilter();
   $('#colorFilter').addEventListener('click', event => {
     const swatch = event.target.closest('[data-filter-color]');
     if (!swatch) return;
@@ -14348,6 +14430,13 @@ function bindEvents() {
     if (window.eagleMV.platform === 'web' && !editable && primaryKey && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'j') {
       event.preventDefault();
       if (!blockingSurfaceOpen() && !document.querySelector('dialog[open]')) openQuickSwitch();
+      return;
+    }
+    // Eagle's ⌥⇧F 筛选侧栏项目: a key without ⌘, so the menu does not carry
+    // it (it would swallow the character in text fields) and the page does.
+    if (!editable && !primaryKey && event.shiftKey && event.altKey && event.code === 'KeyF') {
+      event.preventDefault();
+      if (!blockingSurfaceOpen() && !document.querySelector('dialog[open]')) focusSidebarFilter();
       return;
     }
     if (primaryKey && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f') { event.preventDefault(); $('#searchInput').focus(); }
