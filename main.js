@@ -12,6 +12,7 @@ const querySpec = require('./src/query-spec');
 const paneState = require('./src/pane-state');
 const eagleOrder = require('./src/eagle-order');
 const { indexedFolder } = require('./src/folder-index');
+const { uniqueWindowTitles } = require('./src/window-title');
 const { buildIdentity } = require('./lib/app-identity');
 const { ThumbnailOperations } = require('./lib/thumbnail-operations');
 const { ThumbnailPaths, fileExists } = require('./lib/thumbnail-path');
@@ -1091,6 +1092,11 @@ function createWindow(initialState = null) {
   });
   windows.add(window);
   windowRouter.track(window);
+  window.on('page-title-updated', (event, title) => {
+    event.preventDefault();
+    window.__pageTitle = title;
+    refreshWindowTitles();
+  });
   const webContentsId = window.webContents.id;
   window.__allowClose = false;
   window.__closePromptPending = false;
@@ -1142,6 +1148,7 @@ function createWindow(initialState = null) {
     clearCloseWatchdog(window);
     windows.delete(window);
     hub.removeWatcher(webContentsId);
+    refreshWindowTitles();
   });
   window.on('enter-full-screen', () => window.webContents.send('window:chrome-state', { fullScreen: true }));
   window.on('leave-full-screen', () => window.webContents.send('window:chrome-state', { fullScreen: false }));
@@ -1170,6 +1177,16 @@ const CLOSE_REPLY_TIMEOUT_MS = 5000;
 function clearCloseWatchdog(window) {
   clearTimeout(window.__closeWatchdog);
   window.__closeWatchdog = null;
+}
+
+// The renderer titles each window after its panes; windows showing the same
+// thing get “ 2”, “ 3”… in the order they were opened.
+function refreshWindowTitles() {
+  const live = [...windows].filter(window => !window.isDestroyed());
+  const titles = uniqueWindowTitles(live.map(window => window.__pageTitle || identity.name));
+  live.forEach((window, index) => {
+    if (window.getTitle() !== titles[index]) window.setTitle(titles[index]);
+  });
 }
 
 function forceCloseWindow(window) {

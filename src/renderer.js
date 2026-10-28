@@ -223,6 +223,7 @@ const hasCapability = key => caps[key] !== false;
 // an ordinary desktop window report a phone-sized CSS viewport. Keep drawers
 // exclusive to the web client and expose the same distinction to CSS.
 const isWebClient = window.eagleMV.platform === 'web';
+const appWindowTitle = document.title || 'Eagle MultiView';
 document.body.classList.toggle('web-client', isWebClient);
 const newFileTypes = Object.freeze({
   txt: { label: 'TXT', defaultName: '未命名文本' },
@@ -8841,7 +8842,20 @@ function observeBreadcrumbLayout(breadcrumb) {
   if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => syncBreadcrumbLayout(breadcrumb));
 }
 
+// Every pane-title change ends in renderLocation, so the window title follows
+// here; the main process numbers windows that end up with the same title.
+function syncWindowTitle() {
+  const title = state.library
+    ? EagleMVWindowTitle.windowTitleForPanes(state.panes.map(pane => pane.viewTitle), {
+      fallback: appWindowTitle,
+      suffix: isWebClient ? appWindowTitle : ''
+    })
+    : appWindowTitle;
+  if (document.title !== title) document.title = title;
+}
+
 function renderLocation() {
+  syncWindowTitle();
   if (!state.library) return;
   let crumbs = [{ label: state.library.name || '资源库', view: { kind: 'root' } }];
   if (viewFolderSelection()) {
