@@ -12938,6 +12938,10 @@ function bindMarqueeSelection(paneId, scroller) {
     const box = scroller.getBoundingClientRect();
     if (event.clientX - box.left >= scroller.clientWidth || event.clientY - box.top >= scroller.clientHeight) return;
     if (!confirmDiscardChanges()) return;
+    // The preventDefault below (no text selection while dragging) also cancels
+    // the press's focus move, which would leave the keyboard in the search box
+    // or a filter field. Eagle blurs them on any content click ($scope.select).
+    if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
     activeMarquee = {
       paneId,
       scroller,
