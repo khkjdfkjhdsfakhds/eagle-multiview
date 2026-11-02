@@ -543,10 +543,8 @@ select:hover { border-color: rgba(247, 248, 248, .14); }
 #folderDialog.palette-mode .folder-dialog-palette { display: block; }
 #folderDialog.palette-mode .folder-dialog-field,
 #folderDialog.palette-mode #folderDialogCreateButton { display: none; }
-@media not (pointer: coarse) {
-  .folder-dialog-palette .context-color-swatch { width: 28px; height: 28px; }
-  .folder-dialog-palette .context-color-swatch::before { inset: 5px; }
-}
+:where(html:not(.touch-ui)) .folder-dialog-palette .context-color-swatch { width: 28px; height: 28px; }
+:where(html:not(.touch-ui)) .folder-dialog-palette .context-color-swatch::before { inset: 5px; }
 .tag-color-swatch { width: 9px; height: 9px; flex: 0 0 auto; border-radius: 50%; background: var(--tag-color); box-shadow: 0 0 0 2px color-mix(in srgb, var(--tag-color) 24%, transparent); }
 .tag-color-swatch.unset { background: transparent; box-shadow: inset 0 0 0 1px var(--muted-2); }
 .tag-color-search { width: 100%; box-sizing: border-box; margin: 0 0 4px; }
@@ -800,10 +798,8 @@ select:hover { border-color: rgba(247, 248, 248, .14); }
   background: var(--accent-line);
   box-shadow: 0 0 0 2px var(--accent-soft);
 }
-@media (pointer: coarse) {
-  .workspace-resizer { --resizer-width: 18px; }
-  .workspace-resizer::after { background: rgba(255, 255, 255, .16); }
-}
+:where(.touch-ui) .workspace-resizer { --resizer-width: 18px; }
+:where(.touch-ui) .workspace-resizer::after { background: rgba(255, 255, 255, .16); }
 .workspace-resizer-sidebar { left: calc(var(--sidebar-width) - var(--resizer-width) / 2 + .5px); }
 .workspace-resizer-inspector { right: calc(var(--inspector-width) - var(--resizer-width) / 2 + .5px); }
 body.sidebar-hidden .workspace-resizer-sidebar,
@@ -2928,10 +2924,8 @@ body.web-client .content-pane .heading-path-row .breadcrumb button { max-width: 
 .context-color-swatch:hover, .context-color-swatch:focus-visible { background: rgba(255, 255, 255, .12); outline: none; }
 .context-color-swatch.checked { box-shadow: inset 0 0 0 1.5px #e6e8ec; }
 .context-color-swatch.disabled { opacity: .35; pointer-events: none; }
-@media (pointer: coarse) {
-  .context-color-swatch { width: 44px; height: 44px; }
-  .context-color-swatch::before { inset: 13px; }
-}
+:where(.touch-ui) .context-color-swatch { width: 44px; height: 44px; }
+:where(.touch-ui) .context-color-swatch::before { inset: 13px; }
 .context-submenu:has(> .pane-target-options) { width: 148px; }
 .context-submenu {
   position: absolute;
@@ -3124,10 +3118,12 @@ body.web-client .content-pane .heading-path-row .breadcrumb button { max-width: 
     position: fixed;
     top: auto;
     right: 8px;
-    bottom: max(8px, env(safe-area-inset-bottom));
+    /* Above the 26px status bar, which is drawn over the panel's bottom edge
+       and hid the sheet's last row. */
+    bottom: calc(34px + env(safe-area-inset-bottom));
     left: 8px;
     width: auto;
-    max-height: min(72vh, calc(100vh - 130px));
+    max-height: min(72vh, calc(100vh - 156px));
   }
   /* …and above the selection strip, which sits in a higher stacking context
      (raising the sheet's z-index cannot help inside .workspace) (W-06). */
@@ -3165,103 +3161,153 @@ body.web-client .content-pane .heading-path-row .breadcrumb button { max-width: 
   body.web-client .toolbar .new-window-control { display: none; }
 }
 /* Bigger touch targets for the preview modal on coarse pointers. */
-@media (pointer: coarse) {
-  .modal-close { width: 44px; height: 44px; font-size: 26px; }
-  .modal-media { touch-action: none; }
-  .slideshow-button { width: 44px; height: 44px; font-size: 15px; }
-  .slideshow-interval { height: 38px; }
-  /* The gesture surface is the whole modal, so these need to opt back in. */
-  .slideshow-controls, .modal-rating { touch-action: auto; }
-  /* Touch has no number keys, so the stars are the only way to rate here —
-     centred above the caption, at a size a thumb can actually hit. */
-  .modal-rating {
-    right: auto;
-    bottom: calc(46px + env(safe-area-inset-bottom));
-    left: 50%;
-    transform: translateX(-50%);
-    gap: 4px;
-    opacity: 1;
-  }
-  .modal-star { width: 40px; height: 40px; font-size: 21px; }
-  .inspector-star { width: 40px; height: 40px; font-size: 20px; }
-  .tag-chip.folder-chip { height: 32px; }
-  /* The desktop cap is `min(40vw, 100vw - 460px)`, which goes negative below a
-     460px viewport and collapses the caption to nothing. Phones get the width
-     they have, above the home indicator. */
-  .modal-caption {
-    right: 60px;
-    bottom: max(18px, env(safe-area-inset-bottom));
-    left: 60px;
-    max-width: none;
-    text-align: center;
-  }
+:where(.touch-ui) .modal-close { width: 44px; height: 44px; font-size: 26px; }
+:where(.touch-ui) .modal-media { touch-action: none; }
+:where(.touch-ui) .slideshow-button { width: 44px; height: 44px; font-size: 15px; }
+:where(.touch-ui) .slideshow-interval { height: 38px; }
+/* The gesture surface is the whole modal, so these need to opt back in. */
+:where(.touch-ui) .slideshow-controls, :where(.touch-ui) .modal-rating { touch-action: auto; }
+/* Touch has no number keys, so the stars are the only way to rate here —
+   centred above the caption, at a size a thumb can actually hit. */
+:where(.touch-ui) .modal-rating {
+  right: auto;
+  bottom: calc(46px + env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  gap: 4px;
+  opacity: 1;
 }
-@media (pointer: coarse) {
-  /* Our long-press owns the gesture: block iOS image callouts and text
-     selection flashes inside the grid and the folder tree. */
-  .item-grid, .item-grid img, .folder-tree { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
-  /* Android's WebView flashes a grey box over whatever owns the click
-     listener — for the grid that is the whole grid. Selection styles are the
-     tap feedback. (Inherited, so the root covers every control.) */
-  html { -webkit-tap-highlight-color: transparent; }
-  /* Vertical scrolling stays native; pinch-zoom and double-tap zoom belong to
-     the grid's own thumbnail-resize gesture (Safari ignores user-scalable=no,
-     so touch-action is the only reliable way to claim them). */
-  .grid-scroller { touch-action: pan-y; }
-  /* The disclosure arrow is a 12x20 target — missing it navigates into the
-     folder instead of expanding it. Widen the hit area without moving the
-     arrow or changing the row's layout. */
-  .folder-toggle { position: relative; }
-  .folder-toggle:not(.spacer)::after {
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    width: 40px;
-    height: 40px;
-    transform: translate(-50%, -50%);
-    content: "";
-  }
-  /* Menu rows sized for a fingertip rather than a cursor. */
-  .context-menu-row { min-height: 38px; }
-  /* Small icon controls keep their look but take a 44px hit area: the
-     transparent ::after grows to 44px around each one (never smaller than the
-     control itself) without moving anything (W-07). */
-  .panel-button, .nav-button, .view-mode-button, .popover-close, .color-filter-swatch,
-  .small-action, .comment-action, .sort-select-button, .sort-popover-layout-button, .folder-chip-add { position: relative; }
-  .panel-button::after, .nav-button::after, .view-mode-button::after, .popover-close::after, .color-filter-swatch::after,
-  .small-action::after, .comment-action::after, .sort-select-button::after, .sort-popover-layout-button::after, .folder-chip-add::after {
-    position: absolute;
-    top: min(0px, calc(50% - 22px));
-    right: min(0px, calc(50% - 22px));
-    bottom: min(0px, calc(50% - 22px));
-    left: min(0px, calc(50% - 22px));
-    content: "";
-  }
-  /* The layout group clipped its buttons' hit areas to its own 28px, and the
-     grid below painted over the parts that reach past the heading. */
-  .view-mode-group { overflow: visible; }
-  .content-pane .content-heading { position: relative; z-index: 1; }
-  /* The path strip's crumbs (which clip their own overflow for the ellipsis)
-     get the row's full height; a tap beside one would start path editing. */
-  .content-pane .content-heading { grid-template-rows: 40px auto; min-height: 96px; }
-  .content-pane .heading-path-row { padding-top: 0; padding-bottom: 0; }
-  .content-pane .heading-path-row .breadcrumb { height: 40px; line-height: 40px; }
-  /* The desktop sidebar matches Eagle's 26px rows, which is too tight for a
-     finger; the tree connector follows the row's vertical centre. */
-  .folder-row { height: 40px; }
-  .folder-tree { --folder-row-height: 40px; }
-  .folder-children > .folder-node::before { top: 20px; }
-  /* Below ~12px text stops being comfortably readable on a phone or tablet,
-     so the desktop's 9-11px secondary text is raised to that floor here. */
-  .card-meta, .folder-meta, .folder-count, .item-meta em, .comment-meta,
-  .filter-popover label, .filter-popover .field-group, .filter-save-smart, .tag-colors-toggle,
-  .tag-suggestion-name, .tag-suggestion-count,
-  .tm-nav, .tm-tag, .tm-search, .tm-sort, .small-action, .stale-banner, .comment-text { font-size: 12px; }
-  .tag-color-row { font-size: 12px !important; }
-  .folder-meta { line-height: 16px; }
-  :is(.asset-grid.justified, .asset-grid.grid, .asset-grid.waterfall) .card-meta { height: 14px; line-height: 14px; }
-  .statusbar { font-size: 11px; }
+:where(.touch-ui) .modal-star { width: 40px; height: 40px; font-size: 21px; }
+:where(.touch-ui) .inspector-star { width: 40px; height: 40px; font-size: 20px; }
+:where(.touch-ui) .tag-chip.folder-chip { height: 32px; }
+/* The desktop cap is `min(40vw, 100vw - 460px)`, which goes negative below a
+   460px viewport and collapses the caption to nothing. Phones get the width
+   they have, above the home indicator. */
+:where(.touch-ui) .modal-caption {
+  right: 60px;
+  bottom: max(18px, env(safe-area-inset-bottom));
+  left: 60px;
+  max-width: none;
+  text-align: center;
 }
+/* Our long-press owns the gesture: block iOS image callouts and text
+   selection flashes inside the grid and the folder tree. */
+:where(.touch-ui) .item-grid, :where(.touch-ui) .item-grid img, :where(.touch-ui) .folder-tree { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+/* Android's WebView flashes a grey box over whatever owns the click
+   listener — for the grid that is the whole grid. Selection styles are the
+   tap feedback. (Inherited, so the root covers every control.) */
+html:where(.touch-ui) { -webkit-tap-highlight-color: transparent; }
+/* Vertical scrolling stays native; pinch-zoom and double-tap zoom belong to
+   the grid's own thumbnail-resize gesture (Safari ignores user-scalable=no,
+   so touch-action is the only reliable way to claim them). */
+:where(.touch-ui) .grid-scroller { touch-action: pan-y; }
+/* The disclosure arrow is a 12x20 target — missing it navigates into the
+   folder instead of expanding it. Widen the hit area without moving the
+   arrow or changing the row's layout. */
+:where(.touch-ui) .folder-toggle { position: relative; }
+:where(.touch-ui) .folder-toggle:not(.spacer)::after {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 40px;
+  height: 40px;
+  transform: translate(-50%, -50%);
+  content: "";
+}
+/* Menu rows sized for a fingertip rather than a cursor. */
+:where(.touch-ui) .context-menu-row { min-height: 38px; }
+/* Small icon controls keep their look but take a 44px hit area: the
+   transparent ::after grows to 44px around each one (never smaller than the
+   control itself) without moving anything (W-07). */
+:where(.touch-ui) .panel-button, :where(.touch-ui) .nav-button, :where(.touch-ui) .view-mode-button, :where(.touch-ui) .popover-close, :where(.touch-ui) .color-filter-swatch,
+:where(.touch-ui) .small-action, :where(.touch-ui) .comment-action, :where(.touch-ui) .sort-select-button, :where(.touch-ui) .sort-popover-layout-button, :where(.touch-ui) .folder-chip-add { position: relative; }
+:where(.touch-ui) .panel-button::after, :where(.touch-ui) .nav-button::after, :where(.touch-ui) .view-mode-button::after, :where(.touch-ui) .popover-close::after, :where(.touch-ui) .color-filter-swatch::after,
+:where(.touch-ui) .small-action::after, :where(.touch-ui) .comment-action::after, :where(.touch-ui) .sort-select-button::after, :where(.touch-ui) .sort-popover-layout-button::after, :where(.touch-ui) .folder-chip-add::after {
+  position: absolute;
+  top: min(0px, calc(50% - 22px));
+  right: min(0px, calc(50% - 22px));
+  bottom: min(0px, calc(50% - 22px));
+  left: min(0px, calc(50% - 22px));
+  content: "";
+}
+/* The layout group clipped its buttons' hit areas to its own 28px, and the
+   grid below painted over the parts that reach past the heading. */
+:where(.touch-ui) .view-mode-group { overflow: visible; }
+:where(.touch-ui) .content-pane .content-heading { position: relative; z-index: 1; }
+/* The path strip's crumbs (which clip their own overflow for the ellipsis)
+   get the row's full height; a tap beside one would start path editing. */
+:where(.touch-ui) .content-pane .content-heading { grid-template-rows: 40px auto; min-height: 96px; }
+:where(.touch-ui) .content-pane .heading-path-row { padding-top: 0; padding-bottom: 0; }
+:where(.touch-ui) .content-pane .heading-path-row .breadcrumb { height: 40px; line-height: 40px; }
+/* The desktop sidebar matches Eagle's 26px rows, which is too tight for a
+   finger; the tree connector follows the row's vertical centre. */
+:where(.touch-ui) .folder-row { height: 40px; }
+:where(.touch-ui) .folder-tree { --folder-row-height: 40px; }
+:where(.touch-ui) .folder-children > .folder-node::before { top: 20px; }
+/* Below ~12px text stops being comfortably readable on a phone or tablet,
+   so the desktop's 9-11px secondary text is raised to that floor here. */
+:where(.touch-ui) .card-meta, :where(.touch-ui) .folder-meta, :where(.touch-ui) .folder-count, :where(.touch-ui) .item-meta em, :where(.touch-ui) .comment-meta,
+:where(.touch-ui) .filter-popover label, :where(.touch-ui) .filter-popover .field-group, :where(.touch-ui) .filter-save-smart, :where(.touch-ui) .tag-colors-toggle,
+:where(.touch-ui) .tag-suggestion-name, :where(.touch-ui) .tag-suggestion-count,
+:where(.touch-ui) .tm-nav, :where(.touch-ui) .tm-tag, :where(.touch-ui) .tm-search, :where(.touch-ui) .tm-sort, :where(.touch-ui) .small-action, :where(.touch-ui) .stale-banner, :where(.touch-ui) .comment-text { font-size: 12px; }
+:where(.touch-ui) .tag-color-row { font-size: 12px !important; }
+:where(.touch-ui) .folder-meta { line-height: 16px; }
+:where(.touch-ui) :is(.asset-grid.justified, .asset-grid.grid, .asset-grid.waterfall) .card-meta { height: 14px; line-height: 14px; }
+:where(.touch-ui) .statusbar { font-size: 11px; }
+/* The rest of the desktop chrome, measured under touch: every control a
+   finger lands on answers in at least about 36px, small icons in 44px. Rows
+   and boxes grow (macOS spaces its lists out under a finger too); icons keep
+   their drawn size and take a transparent hit area. */
+:where(.touch-ui) .icon-button, :where(.touch-ui) .filter-button, :where(.touch-ui) .tm-add-group { position: relative; }
+:where(.touch-ui) .icon-button:not(.panel-button)::after, :where(.touch-ui) .filter-button:not(.locked)::after, :where(.touch-ui) .tm-add-group::after {
+  position: absolute;
+  top: min(0px, calc(50% - 22px));
+  right: min(0px, calc(50% - 22px));
+  bottom: min(0px, calc(50% - 22px));
+  left: min(0px, calc(50% - 22px));
+  content: "";
+}
+/* Side-by-side segmented buttons cannot lend each other hit area, so they
+   grow instead. */
+:where(.touch-ui) .navigation-controls, :where(.touch-ui) .view-mode-group, :where(.touch-ui) .view-switcher { height: 40px; }
+:where(.touch-ui) :is(.nav-button, .content-pane .nav-button), :where(.touch-ui) .view-mode-button, :where(.touch-ui) .panel-button { width: 36px; height: 34px; }
+:where(.touch-ui) .search-box { height: 40px; }
+:where(.touch-ui) .sidebar-footer input[type="search"], :where(.touch-ui) .tm-search { height: 36px; }
+/* The thumbnail slider: a 16px strip is all but impossible to grab. */
+:where(.touch-ui) .size-control input { height: 36px; }
+:where(.touch-ui) .inspector-section-toggle { min-height: 36px; }
+/* Tag and folder chips: the whole height of the chip opens or removes. */
+:where(.touch-ui) .tag-chip { height: 32px; }
+:where(.touch-ui) .tag-chip button { width: 22px; height: 22px; line-height: 21px; }
+:where(.touch-ui) .tag-chip button::after {
+  top: min(0px, calc(50% - 16px));
+  right: min(0px, calc(50% - 16px));
+  bottom: min(0px, calc(50% - 16px));
+  left: min(0px, calc(50% - 16px));
+}
+:where(.touch-ui) .tag-chip.folder-chip .folder-chip-open { align-self: stretch; width: auto; height: auto; }
+:where(.touch-ui) .folder-chip-add { height: 32px; min-width: 32px; }
+/* Checkboxes and the rows that hold them. */
+:where(.touch-ui) input[type="checkbox"],
+:where(.touch-ui) .filter-popover .filter-check input { width: 18px; height: 18px; }
+:where(.touch-ui) .filter-popover .filter-check, :where(.touch-ui) .sort-popover-item,
+:where(.touch-ui) .pane-sync-option { min-height: 36px; }
+:where(.touch-ui) .card-meta-toggle > label { display: flex; align-items: center; gap: 6px; align-self: stretch; }
+:where(.touch-ui) .sort-popover-option, :where(.touch-ui) .filter-check-row { height: 36px; }
+:where(.touch-ui) .filter-check-list { max-height: 252px; }
+:where(.touch-ui) .filter-logic-option { height: 30px; padding: 0 10px; font-size: 11px; }
+:where(.touch-ui) .color-filter { gap: 10px; }
+:where(.touch-ui) .color-filter-swatch { width: 28px; height: 28px; }
+/* 标签管理. */
+:where(.touch-ui) .tm-nav { height: 36px; }
+:where(.touch-ui) .tm-sort { height: 36px; }
+:where(.touch-ui) .tm-layout-button { width: 36px; height: 36px; }
+:where(.touch-ui) .tm-add-group { width: 28px; height: 28px; }
+/* ⌘J 快速切换: rows follow quickSwitchRowHeight(). */
+:where(.touch-ui) .quick-switch .quick-switch-close { flex-basis: 36px; width: 36px; height: 36px; line-height: 36px; }
+:where(.touch-ui) .quick-switch .quick-switch-tabs { height: 44px; }
+:where(.touch-ui) .quick-switch .quick-switch-tabs button { height: 36px; padding: 0 10px; }
+:where(.touch-ui) .quick-switch-row:not(.large) { height: 38px; }
 /* Context menus become bottom sheets on narrow screens: a 294px panel whose
    submenus fly out another 270px cannot fit a phone at all — measured at
    390px, an open submenu started 253px past the right edge. As a sheet the

@@ -66,8 +66,8 @@ test('the interval is remembered and the controls stay tappable', () => {
     'a stored value must still be one of the offered intervals');
   // The modal captures pointers for swipe/pinch; the controls have to opt out.
   assert.ok(renderer.includes("if (event.target.closest('#slideshowControls, #modalRating')) return;"));
-  assert.ok(styles.includes('.slideshow-controls, .modal-rating { touch-action: auto; }'));
-  assert.match(styles, /@media \(pointer: coarse\)[\s\S]*?\.slideshow-button \{ width: 44px; height: 44px;/);
+  assert.ok(styles.includes(':where(.touch-ui) .slideshow-controls, :where(.touch-ui) .modal-rating { touch-action: auto; }'));
+  assert.match(styles, /:where\(\.touch-ui\) \.slideshow-button \{ width: 44px; height: 44px;/);
 });
 
 test('S toggles the show only while a preview is open', () => {

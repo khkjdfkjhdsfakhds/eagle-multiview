@@ -620,6 +620,13 @@ const TOUCH_LONG_PRESS_SLOP = 12;
 // gesture here (long-press selects and opens the menu), so drags started by a
 // finger or pen are cancelled before any page handler sees them.
 let lastPointerDownType = 'mouse';
+// 触控尺寸 (src/touch-ui.js): html.touch-ui while the screen is being touched.
+// Rows and cards change height with it, so the grids lay out again.
+const touchUI = window.EagleMVTouchUI.current;
+touchUI.subscribe(() => {
+  scheduleWaterfallRelayout();
+  reportMenuState();
+});
 window.addEventListener('pointerdown', event => {
   lastPointerDownType = event.pointerType || 'mouse';
 }, true);
@@ -9092,7 +9099,9 @@ function quickSwitchHighlight(text, keyword) {
 }
 
 function quickSwitchRowHeight() {
-  return quickSwitch.mode === 'items' ? QUICK_SWITCH_ITEM_ROW : QUICK_SWITCH_ROW;
+  if (quickSwitch.mode === 'items') return QUICK_SWITCH_ITEM_ROW;
+  // 触控尺寸: the row's 38px plus the same 1px above and below.
+  return touchUI.active ? 40 : QUICK_SWITCH_ROW;
 }
 
 function quickSwitchRowHTML(entry, index) {
@@ -10976,6 +10985,9 @@ function runMenuCommand(payload = {}) {
     case 'card-display':
       if (['name', 'meta', 'annotation', 'subfolderContent'].includes(payload.key)) setCardDisplay({ [payload.key]: !cardDisplay[payload.key] });
       return;
+    case 'touch-size':
+      touchUI.setMode(payload.mode);
+      return;
   }
 }
 
@@ -11013,8 +11025,8 @@ window.eagleMVMenuFocus = () => {
 // The menu bar ticks the focused window's view mode and pane layout; main
 // keeps the last report per window.
 function reportMenuState() {
-  const report = { viewMode: state.viewMode || 'justified', paneLayout: $('#paneLayout')?.dataset.layout || 'single' };
-  const key = `${report.viewMode}|${report.paneLayout}`;
+  const report = { viewMode: state.viewMode || 'justified', paneLayout: $('#paneLayout')?.dataset.layout || 'single', touchSize: touchUI.mode };
+  const key = `${report.viewMode}|${report.paneLayout}|${report.touchSize}`;
   if (reportMenuState.last === key) return;
   reportMenuState.last = key;
   window.eagleMV.reportMenuState?.(report);

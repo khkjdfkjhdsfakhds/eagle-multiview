@@ -1290,6 +1290,8 @@ const MENU_PANE_LAYOUTS = [
   ['bottomStack', '上左右下大'], ['horizontal3', '三行'], ['vertical3', '三栏', 'CmdOrCtrl+3'],
   ['vertical4', '四栏', 'CmdOrCtrl+4'], ['horizontal4', '四行']
 ];
+// 触控尺寸 (src/touch-ui.js): 自动 follows touch, the others pin one size.
+const MENU_TOUCH_SIZES = [['auto', '自动'], ['on', '始终'], ['off', '关闭']];
 const menuStates = new WeakMap();
 const RELEASES_PAGE = 'https://github.com/khkjdfkjhdsfakhds/eagle-multiview/releases';
 
@@ -1304,13 +1306,15 @@ function applyMenuState(window) {
   };
   check(`view-mode-${current.viewMode}`);
   check(`pane-layout-${current.paneLayout}`);
+  check(`touch-size-${current.touchSize}`);
 }
 
 function setupMenuState() {
   onRPC('menu:state', (event, report) => {
     const viewMode = MENU_VIEW_MODES.some(([mode]) => mode === report?.viewMode) ? report.viewMode : null;
     const paneLayout = MENU_PANE_LAYOUTS.some(([layout]) => layout === report?.paneLayout) ? report.paneLayout : null;
-    menuStates.set(event.sender, { viewMode, paneLayout });
+    const touchSize = MENU_TOUCH_SIZES.some(([size]) => size === report?.touchSize) ? report.touchSize : 'auto';
+    menuStates.set(event.sender, { viewMode, paneLayout, touchSize });
     const window = BrowserWindow.fromWebContents(event.sender);
     if (window?.isFocused()) applyMenuState(window);
   });
@@ -1514,7 +1518,19 @@ function setupMenu() {
         { label: '显示/隐藏名称', accelerator: 'CmdOrCtrl+Alt+4', click: send('card-display', { key: 'name' }) },
         { label: '显示/隐藏尺寸', accelerator: 'CmdOrCtrl+Alt+5', click: send('card-display', { key: 'meta' }) },
         { label: '显示/隐藏标注', accelerator: 'CmdOrCtrl+Alt+6', click: send('card-display', { key: 'annotation' }) },
-        { label: '显示子文件夹内容', accelerator: 'CmdOrCtrl+Alt+7', click: send('card-display', { key: 'subfolderContent' }) }
+        { label: '显示子文件夹内容', accelerator: 'CmdOrCtrl+Alt+7', click: send('card-display', { key: 'subfolderContent' }) },
+        { type: 'separator' },
+        {
+          label: '触控尺寸',
+          submenu: MENU_TOUCH_SIZES.map(([size, label]) => ({
+            id: `touch-size-${size}`,
+            label,
+            type: 'radio',
+            // One preference for every window: the others hear it through
+            // their shared localStorage.
+            click: send('touch-size', { mode: size })
+          }))
+        }
       ]
     },
     {

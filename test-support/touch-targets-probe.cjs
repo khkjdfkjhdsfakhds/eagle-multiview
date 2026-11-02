@@ -17,15 +17,21 @@ const check = width => `(async () => {
   const controls = 'button, select, input, [role="menuitem"], .item-card, .folder-card';
   const ownBox = (element, x, y) => { const r = element.getBoundingClientRect(); return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; };
   const visible = element => element.offsetParent && element.getBoundingClientRect().width > 0 && !element.disabled && getComputedStyle(element).visibility !== 'hidden';
+  // A control scrolled to the edge of its list cannot answer past that edge.
+  const scroller = element => { for (let node = element.parentElement; node; node = node.parentElement) { if (/(auto|scroll)/.test(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight) return node; } return null; };
   const failures = [];
   let checked = 0;
   for (const element of document.querySelectorAll(${JSON.stringify(TARGETS)})) {
     if (!visible(element)) continue;
     const r = element.getBoundingClientRect();
     const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    // Covered by an open sheet or popover: not tappable at all right now.
+    if (!element.contains(document.elementFromPoint(cx, cy))) continue;
     for (const [dx, dy] of [[-20, 0], [20, 0], [0, -20], [0, 20]]) {
       const x = cx + dx, y = cy + dy;
       if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) continue;
+      const clip = scroller(element);
+      if (clip && !ownBox(clip, x, y)) continue;
       const hit = document.elementFromPoint(x, y);
       if (element.contains(hit)) continue;
       const neighbour = [...document.querySelectorAll(controls)].find(other => other !== element && !other.contains(element) && !element.contains(other) && visible(other) && ownBox(other, x, y));

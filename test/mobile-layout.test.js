@@ -45,7 +45,7 @@ test('touch pointers tap to select, tap the selection to open, long-press to add
   assert.ok(clickHandler.includes("if (touch && state.selectedFolderCard === folderId && !state.selected.size) { enterFolderFromGrid(folderId); return; }"), 'a tap on the selected folder card enters it through the search-exiting path');
   assert.ok(renderer.includes('if (selectItem(id, true) && before === 1)'), 'long-press adds to a live selection');
   assert.ok(renderer.includes("if (Date.now() - lastTouchGridTapAt < 600) return;"), 'the dblclick after a touch double-tap does not open twice');
-  assert.ok(styles.includes('html { -webkit-tap-highlight-color: transparent; }'), 'no WebView tap flash over the grid');
+  assert.ok(styles.includes('html:where(.touch-ui) { -webkit-tap-highlight-color: transparent; }'), 'no WebView tap flash over the grid');
   // Taps now select before they open, so the strip must not sit over the
   // preview or the long-press sheet.
   assert.ok(renderer.includes('const visible = isCompactLayout() && count > 0 && !state.previewId;'), 'the selection strip steps aside for the preview');
@@ -119,8 +119,7 @@ test('narrow screens get chrome that fits them', () => {
   assert.ok(phone.slice(0, 700).includes('body.web-client { --thumb: 132px; }'), 'a smaller base size fits more per row');
   assert.ok(compact.includes('body.web-client.selection-bar-open .inspector'), 'the drawer clears the strip too');
   // The desktop caption cap goes negative below 460px and collapses to zero.
-  const coarse = styles.slice(styles.indexOf('@media (pointer: coarse) {\n  .modal-close'));
-  assert.match(coarse, /\.modal-caption \{[^}]*max-width: none/);
+  assert.match(styles, /:where\(\.touch-ui\) \.modal-caption \{[^}]*max-width: none/);
   assert.ok(renderer.includes("$('#searchInput').placeholder = compact ? '搜索…'"));
   // Pinch has to start from the size actually in effect, not the slider's.
   assert.ok(renderer.includes("parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--thumb'))"));
