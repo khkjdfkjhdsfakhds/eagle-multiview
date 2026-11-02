@@ -51,35 +51,35 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-tou
     await wait(50);
     assert(root.classList.contains('touch-ui'), 'a touch turns touch sizes on');
     await wait(60);
-    assert(box('.folder-row').height === 40, 'finger-sized folder rows');
+    assert(box('.folder-row').height === 46, 'finger-sized folder rows');
     assert(document.querySelector('.asset-grid').getBoundingClientRect().height > cardBefore, 'the grid laid out again with the taller meta line');
     assert(reach('#refreshAllPanesButton', 'y') >= 44, 'toolbar icon reaches 44px: ' + reach('#refreshAllPanesButton', 'y'));
     assert(reach('#filterButton', 'y') >= 44, 'filter button reaches 44px');
-    assert(box('#backButton').width >= 36 && box('.view-mode-button').width >= 36, 'segmented buttons grow');
-    assert(box('.search-box').height >= 40, 'search box is 40px');
-    assert(box('#sidebarFilterInput').height >= 36, 'sidebar filter is 36px');
+    assert(box('#backButton').width >= 42 && box('.view-mode-button').width >= 42, 'segmented buttons grow');
+    assert(box('.search-box').height >= 44, 'search box is 44px');
+    assert(box('#sidebarFilterInput').height >= 44, 'sidebar filter is 44px');
     assert(box('#sizeSlider').height >= 36, 'thumbnail slider is 36px tall');
-    assert(box('.inspector-section-toggle').height >= 36, 'inspector section headers are 36px');
-    assert(reach('.folder-chip-open', 'y') >= 28, 'the folder chip name answers its full height');
-    assert(reach('.tag-chip button:not(.folder-chip-open)', 'y') >= 32, 'the chip remove button answers 32px');
+    assert(box('.inspector-section-toggle').height >= 44, 'inspector section headers are 44px');
+    assert(reach('.folder-chip-open', 'y') >= 32, 'the folder chip name answers its full height');
+    assert(reach('.tag-chip button:not(.folder-chip-open)', 'y') >= 36, 'the chip remove button answers 36px');
 
     document.querySelector('.sort-select-button').click();
     await wait(60);
-    assert(box('.sort-popover-option').height >= 36, 'sort options are 36px');
-    assert(box('.sort-popover-item').height >= 36, 'sort switches are 36px');
+    assert(box('.sort-popover-option').height >= 44, 'sort options are 44px');
+    assert(box('.sort-popover-item').height >= 44, 'sort switches are 44px');
     document.body.click();
     document.querySelector('#filterButton').click();
     await wait(60);
-    assert(box('.filter-check-row').height >= 36, 'filter folder rows are 36px');
-    assert(box('.filter-popover .filter-check').height >= 36, 'filter switches are 36px');
-    assert(box('.color-filter-swatch').width >= 28, 'colour swatches are 28px');
+    assert(box('.filter-check-row').height >= 44, 'filter folder rows are 44px');
+    assert(box('.filter-popover .filter-check').height >= 44, 'filter switches are 44px');
+    assert(box('.color-filter-swatch').width >= 32, 'colour swatches are 32px');
     document.querySelector('#filterButton').click();
     openQuickSwitch();
     // Past its 70 ms scale-in.
     await wait(200);
-    assert(Math.round(box('.quick-switch-row').height) === 38, 'quick switch rows are 38px');
+    assert(Math.round(box('.quick-switch-row').height) === 44, 'quick switch rows are 44px');
     const rows = [...document.querySelectorAll('.quick-switch-row')].map(row => row.getBoundingClientRect().top);
-    assert(rows.length > 1 && Math.round(rows[1] - rows[0]) === 40, 'quick switch rows are placed 40px apart: ' + rows.join(','));
+    assert(rows.length > 1 && Math.round(rows[1] - rows[0]) === 46, 'quick switch rows are placed 46px apart: ' + rows.join(','));
     closeQuickSwitch();
 
     // A nudge of the trackpad keeps the sizes; real travel drops them.

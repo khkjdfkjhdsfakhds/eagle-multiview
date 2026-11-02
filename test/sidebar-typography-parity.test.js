@@ -70,8 +70,8 @@ test('sidebar rows use Eagle sizes and near-white text', () => {
 
 test('touch layouts get finger-sized rows and a 12px text floor', () => {
   // 触控尺寸 (html.touch-ui): phones and tablets always, a touch Mac while touched.
-  assert.match(styles, /:where\(\.touch-ui\) \.folder-row \{ height: 40px; \}/);
-  assert.match(styles, /:where\(\.touch-ui\) \.folder-children > \.folder-node::before \{ top: 20px; \}/);
+  assert.match(styles, /:where\(\.touch-ui\) \.folder-row \{ height: 46px; \}/);
+  assert.match(styles, /:where\(\.touch-ui\) \.folder-children > \.folder-node::before \{ top: 23px; \}/);
   assert.match(styles, /:where\(\.touch-ui\) \.card-meta, :where\(\.touch-ui\) \.folder-meta, :where\(\.touch-ui\) \.folder-count[^{]*\{ font-size: 12px; \}/);
   // The larger touch meta text keeps a fixed line box too.
   assert.match(styles, /\.card-meta \{ height: 14px; line-height: 14px; \}/);

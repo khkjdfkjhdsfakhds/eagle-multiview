@@ -101,7 +101,7 @@ test('touch reaches folder actions and the arrows are big enough to hit', () => 
   // A 12x20 arrow is not a touch target.
   assert.ok(styles.includes('.folder-toggle:not(.spacer)::after'));
   assert.match(styles, /\.folder-toggle:not\(\.spacer\)::after \{[^}]*width: 40px/);
-  assert.ok(styles.includes('.context-menu-row { min-height: 38px; }'));
+  assert.ok(styles.includes('.context-menu-row { min-height: 44px; }'));
 });
 
 test('the toast clears the selection strip instead of overlapping it', () => {

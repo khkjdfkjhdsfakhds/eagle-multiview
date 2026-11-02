@@ -3190,9 +3190,9 @@ body.web-client .content-pane .heading-path-row .breadcrumb button { max-width: 
   gap: 4px;
   opacity: 1;
 }
-:where(.touch-ui) .modal-star { width: 40px; height: 40px; font-size: 21px; }
-:where(.touch-ui) .inspector-star { width: 40px; height: 40px; font-size: 20px; }
-:where(.touch-ui) .tag-chip.folder-chip { height: 32px; }
+:where(.touch-ui) .modal-star { width: 44px; height: 44px; font-size: 22px; }
+:where(.touch-ui) .inspector-star { width: 44px; height: 44px; font-size: 22px; }
+:where(.touch-ui) .tag-chip.folder-chip { height: 36px; }
 /* The desktop cap is `min(40vw, 100vw - 460px)`, which goes negative below a
    460px viewport and collapses the caption to nothing. Phones get the width
    they have, above the home indicator. */
@@ -3228,7 +3228,7 @@ html:where(.touch-ui) { -webkit-tap-highlight-color: transparent; }
   content: "";
 }
 /* Menu rows sized for a fingertip rather than a cursor. */
-:where(.touch-ui) .context-menu-row { min-height: 38px; }
+:where(.touch-ui) .context-menu-row { min-height: 44px; }
 /* Small icon controls keep their look but take a 44px hit area: the
    transparent ::after grows to 44px around each one (never smaller than the
    control itself) without moving anything (W-07). */
@@ -3249,14 +3249,14 @@ html:where(.touch-ui) { -webkit-tap-highlight-color: transparent; }
 :where(.touch-ui) .content-pane .content-heading { position: relative; z-index: 1; }
 /* The path strip's crumbs (which clip their own overflow for the ellipsis)
    get the row's full height; a tap beside one would start path editing. */
-:where(.touch-ui) .content-pane .content-heading { grid-template-rows: 40px auto; min-height: 96px; }
+:where(.touch-ui) .content-pane .content-heading { grid-template-rows: 44px auto; min-height: 104px; }
 :where(.touch-ui) .content-pane .heading-path-row { padding-top: 0; padding-bottom: 0; }
-:where(.touch-ui) .content-pane .heading-path-row .breadcrumb { height: 40px; line-height: 40px; }
+:where(.touch-ui) .content-pane .heading-path-row .breadcrumb { height: 44px; line-height: 44px; }
 /* The desktop sidebar matches Eagle's 26px rows, which is too tight for a
    finger; the tree connector follows the row's vertical centre. */
-:where(.touch-ui) .folder-row { height: 40px; }
-:where(.touch-ui) .folder-tree { --folder-row-height: 40px; }
-:where(.touch-ui) .folder-children > .folder-node::before { top: 20px; }
+:where(.touch-ui) .folder-row { height: 46px; }
+:where(.touch-ui) .folder-tree { --folder-row-height: 46px; }
+:where(.touch-ui) .folder-children > .folder-node::before { top: 23px; }
 /* Below ~12px text stops being comfortably readable on a phone or tablet,
    so the desktop's 9-11px secondary text is raised to that floor here. */
 :where(.touch-ui) .card-meta, :where(.touch-ui) .folder-meta, :where(.touch-ui) .folder-count, :where(.touch-ui) .item-meta em, :where(.touch-ui) .comment-meta,
@@ -3282,45 +3282,57 @@ html:where(.touch-ui) { -webkit-tap-highlight-color: transparent; }
 }
 /* Side-by-side segmented buttons cannot lend each other hit area, so they
    grow instead. */
-:where(.touch-ui) .navigation-controls, :where(.touch-ui) .view-mode-group, :where(.touch-ui) .view-switcher { height: 40px; }
-:where(.touch-ui) :is(.nav-button, .content-pane .nav-button), :where(.touch-ui) .view-mode-button, :where(.touch-ui) .panel-button { width: 36px; height: 34px; }
-:where(.touch-ui) .search-box { height: 40px; }
-:where(.touch-ui) .sidebar-footer input[type="search"], :where(.touch-ui) .tm-search { height: 36px; }
+:where(.touch-ui) .navigation-controls, :where(.touch-ui) .view-mode-group, :where(.touch-ui) .view-switcher { height: 46px; }
+:where(.touch-ui) :is(.nav-button, .content-pane .nav-button), :where(.touch-ui) .view-mode-button, :where(.touch-ui) .panel-button { width: 42px; height: 40px; }
+:where(.touch-ui) .search-box { height: 44px; }
+/* Toolbar buttons at a full 44px. */
+:where(.touch-ui) :is(.new-window-button, .pane-layout-button, .toolbar-refresh-button, .filter-button) { height: 44px; }
+:where(.touch-ui) :is(.pane-layout-button, .toolbar-refresh-button) { width: 48px; min-width: 48px; }
+:where(.touch-ui) .new-window-button { padding: 0 14px 0 12px; }
+:where(.touch-ui) .filter-button { padding: 0 16px; }
+:where(.touch-ui) .sort-select-button { height: 40px; padding: 0 12px; }
+:where(.touch-ui) .sidebar-footer input[type="search"], :where(.touch-ui) .tm-search { height: 44px; }
 /* The thumbnail slider: a 16px strip is all but impossible to grab. */
-:where(.touch-ui) .size-control input { height: 36px; }
-:where(.touch-ui) .inspector-section-toggle { min-height: 36px; }
+:where(.touch-ui) .size-control input { height: 36px; zoom: 1.3; }
+:where(.touch-ui) .inspector-section-toggle { min-height: 44px; }
+/* 检查器: fields and their buttons at 44px. */
+:where(.touch-ui) .inspector :is(input, textarea) { min-height: 44px; }
+:where(.touch-ui) .url-actions .small-action { min-height: 44px; padding: 0 12px; }
+:where(.touch-ui) .small-action { min-height: 32px; padding: 0 12px; }
 /* Tag and folder chips: the whole height of the chip opens or removes. */
-:where(.touch-ui) .tag-chip { height: 32px; }
-:where(.touch-ui) .tag-chip button { width: 22px; height: 22px; line-height: 21px; }
+:where(.touch-ui) .tag-chip { height: 36px; padding: 0 10px; gap: 6px; font-size: 12px; }
+:where(.touch-ui) .tag-chip button { width: 26px; height: 26px; line-height: 25px; }
 :where(.touch-ui) .tag-chip button::after {
-  top: min(0px, calc(50% - 16px));
-  right: min(0px, calc(50% - 16px));
-  bottom: min(0px, calc(50% - 16px));
-  left: min(0px, calc(50% - 16px));
+  top: min(0px, calc(50% - 18px));
+  right: min(0px, calc(50% - 18px));
+  bottom: min(0px, calc(50% - 18px));
+  left: min(0px, calc(50% - 18px));
 }
 :where(.touch-ui) .tag-chip.folder-chip .folder-chip-open { align-self: stretch; width: auto; height: auto; }
-:where(.touch-ui) .folder-chip-add { height: 32px; min-width: 32px; }
+:where(.touch-ui) .folder-chip-add { height: 36px; min-width: 36px; }
 /* Checkboxes and the rows that hold them. */
 :where(.touch-ui) input[type="checkbox"],
-:where(.touch-ui) .filter-popover .filter-check input { width: 18px; height: 18px; }
+:where(.touch-ui) .filter-popover .filter-check input { width: 20px; height: 20px; }
 :where(.touch-ui) .filter-popover .filter-check, :where(.touch-ui) .sort-popover-item,
-:where(.touch-ui) .pane-sync-option { min-height: 36px; }
+:where(.touch-ui) .pane-sync-option { min-height: 44px; }
 :where(.touch-ui) .card-meta-toggle > label { display: flex; align-items: center; gap: 6px; align-self: stretch; }
-:where(.touch-ui) .sort-popover-option, :where(.touch-ui) .filter-check-row { height: 36px; }
-:where(.touch-ui) .filter-check-list { max-height: 252px; }
-:where(.touch-ui) .filter-logic-option { height: 30px; padding: 0 10px; font-size: 11px; }
+:where(.touch-ui) .sort-popover-option, :where(.touch-ui) .filter-check-row { height: 44px; }
+:where(.touch-ui) .filter-check-list { max-height: 308px; }
+:where(.touch-ui) .filter-logic-option { height: 34px; padding: 0 12px; font-size: 12px; }
 :where(.touch-ui) .color-filter { gap: 10px; }
-:where(.touch-ui) .color-filter-swatch { width: 28px; height: 28px; }
+:where(.touch-ui) .color-filter-swatch { width: 32px; height: 32px; }
 /* 标签管理. */
-:where(.touch-ui) .tm-nav { height: 36px; }
-:where(.touch-ui) .tm-sort { height: 36px; }
-:where(.touch-ui) .tm-layout-button { width: 36px; height: 36px; }
-:where(.touch-ui) .tm-add-group { width: 28px; height: 28px; }
+:where(.touch-ui) .tm-nav { height: 44px; }
+:where(.touch-ui) .tm-sort { height: 44px; padding: 0 14px; }
+:where(.touch-ui) .tm-layout-button { width: 44px; height: 44px; }
+:where(.touch-ui) .tm-add-group { width: 32px; height: 32px; }
 /* ⌘J 快速切换: rows follow quickSwitchRowHeight(). */
-:where(.touch-ui) .quick-switch .quick-switch-close { flex-basis: 36px; width: 36px; height: 36px; line-height: 36px; }
-:where(.touch-ui) .quick-switch .quick-switch-tabs { height: 44px; }
-:where(.touch-ui) .quick-switch .quick-switch-tabs button { height: 36px; padding: 0 10px; }
-:where(.touch-ui) .quick-switch-row:not(.large) { height: 38px; }
+:where(.touch-ui) .quick-switch .quick-switch-close { flex-basis: 44px; width: 44px; height: 44px; line-height: 44px; }
+:where(.touch-ui) .quick-switch .quick-switch-tabs { height: 52px; }
+:where(.touch-ui) .quick-switch .quick-switch-tabs button { height: 44px; padding: 0 12px; }
+:where(.touch-ui) .quick-switch-row:not(.large) { height: 44px; }
+/* Grid cards sit further apart (see virtualGridGap()). */
+:where(.touch-ui) :is(.asset-grid, .folder-grid) { gap: 18px; }
 /* Context menus become bottom sheets on narrow screens: a 294px panel whose
    submenus fly out another 270px cannot fit a phone at all — measured at
    390px, an open submenu started 253px past the right edge. As a sheet the
@@ -3565,3 +3577,5 @@ body.web-client .toolbar {
 .folder-filter-node { padding-left: calc(var(--filter-depth, 0) * 20px); }
 .folder-row .folder-name b { font-weight: 600; color: var(--accent-text); }
 body.web-client .sidebar-footer { background: #16181d; }
+/* 触控尺寸: dialog buttons at 44px (after the dialogs' own rules). */
+:where(.touch-ui) :is(.feature-dialog, .web-copy-dialog) button { min-height: 44px; padding: 0 18px; }

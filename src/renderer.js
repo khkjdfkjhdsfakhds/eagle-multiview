@@ -4256,7 +4256,7 @@ function layoutWaterfall(grid, { append = false } = {}) {
   const width = grid.clientWidth;
   // A hidden pane has no width; the resize observer lays it out once shown.
   if (!width) { grid._waterfall = null; return; }
-  const columns = waterfall.columnsFor(width, currentThumbnailSize());
+  const columns = { ...waterfall.columnsFor(width, currentThumbnailSize(), virtualGridGap()), gap: virtualGridGap() };
   const cards = [...grid.children];
   let layout = grid._waterfall;
   const resumes = append && layout && layout.width === width && layout.columnWidth === columns.width && layout.count <= cards.length;
@@ -4265,12 +4265,12 @@ function layoutWaterfall(grid, { append = false } = {}) {
   // All widths first, then all heights, then all positions: one reflow.
   for (const card of fresh) card.style.width = `${layout.columnWidth}px`;
   const sizes = fresh.map(card => card.offsetHeight);
-  waterfall.place(layout.heights, sizes, layout.columnWidth).forEach(({ left, top }, index) => {
+  waterfall.place(layout.heights, sizes, layout.columnWidth, columns.gap).forEach(({ left, top }, index) => {
     fresh[index].style.left = `${left}px`;
     fresh[index].style.top = `${top}px`;
   });
   layout.count = cards.length;
-  grid.style.height = `${waterfall.contentHeight(layout.heights)}px`;
+  grid.style.height = `${waterfall.contentHeight(layout.heights, columns.gap)}px`;
   grid._waterfall = layout;
 }
 
@@ -4339,6 +4339,12 @@ function measureVirtualCard(grid, item, mode) {
   return chrome;
 }
 
+// 触控尺寸 spaces the cards further apart, matching the CSS gap of the
+// unvirtualised grids.
+function virtualGridGap() {
+  return touchUI.active ? 18 : virtualGridAPI.GAP;
+}
+
 // Lays the items out again, resuming from the first card that changed since
 // the last layout (an appended page lays out only its own rows).
 function layoutVirtualGrid(grid, items = grid._virtual.items) {
@@ -4378,10 +4384,11 @@ function layoutVirtualGrid(grid, items = grid._virtual.items) {
   const thumb = currentThumbnailSize();
   const chrome = measureVirtualCard(grid, items[0], mode);
   const previous = virtual.layout;
-  virtual.layout = mode === 'grid' ? virtualGridAPI.grid(count, { width, thumb, chrome })
-    : mode === 'waterfall' ? virtualGridAPI.waterfall(aspects, { width, thumb, chrome }, previous, from)
+  const gap = virtualGridGap();
+  virtual.layout = mode === 'grid' ? virtualGridAPI.grid(count, { width, thumb, chrome, gap })
+    : mode === 'waterfall' ? virtualGridAPI.waterfall(aspects, { width, thumb, chrome, gap }, previous, from)
     : mode === 'list' ? virtualGridAPI.list(count, { width, rowHeight: chrome })
-    : virtualGridAPI.justified(aspects, { width, thumb, chrome }, previous, from);
+    : virtualGridAPI.justified(aspects, { width, thumb, chrome, gap }, previous, from);
   const height = virtual.layout.contentHeight;
   virtual.compressed = height > virtualGridMaxHeight;
   grid.style.height = `${Math.min(height, virtualGridMaxHeight)}px`;
@@ -9100,8 +9107,8 @@ function quickSwitchHighlight(text, keyword) {
 
 function quickSwitchRowHeight() {
   if (quickSwitch.mode === 'items') return QUICK_SWITCH_ITEM_ROW;
-  // 触控尺寸: the row's 38px plus the same 1px above and below.
-  return touchUI.active ? 40 : QUICK_SWITCH_ROW;
+  // 触控尺寸: the row's 44px plus the same 1px above and below.
+  return touchUI.active ? 46 : QUICK_SWITCH_ROW;
 }
 
 function quickSwitchRowHTML(entry, index) {
