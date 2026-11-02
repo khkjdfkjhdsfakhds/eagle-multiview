@@ -60,7 +60,10 @@ test('refresh-all follows the current Eagle path button, which still navigates t
 
 test('new toolbar button preserves the established unit wrapping and compact slider row', () => {
   assert.match(styles, /\.toolbar \.toolbar-cluster \{[\s\S]*?flex: 1 1 auto;[\s\S]*?display: flex;/);
-  assert.match(styles, /\.toolbar\.wrapped \.toolbar-cluster \{ flex: 0 0 auto; \}/);
+  // Wrapped, the group keeps its width unless the column is narrower, when it
+  // wraps inside instead of running into the side panel.
+  assert.match(styles, /\.toolbar\.wrapped \.toolbar-cluster \{ flex: 0 1 auto; \}/);
+  assert.match(styles, /\.toolbar \.toolbar-cluster, \.toolbar \.toolbar-center \{ flex-wrap: wrap; row-gap: 7px; \}/);
   assert.match(styles, /@media \(max-width: 1120px\) \{[\s\S]*?\.new-window-button > span:not\(\.new-button-chevron\) \{ display: none; \}/);
   assert.match(styles, /@media \(max-width: 600px\) \{[\s\S]*?\.toolbar \.new-window-control \{ display: none; \}/);
   assert.doesNotMatch(styles, /@media \(max-width: 600px\) \{[\s\S]*?\.current-eagle-path-button \{ display: none; \}/);

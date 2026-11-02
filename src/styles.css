@@ -132,6 +132,13 @@ button:disabled { cursor: default; }
   -webkit-app-region: drag;
 }
 .titlebar::before { left: 0; width: var(--sidebar-width); }
+/* The drag strip covers the traffic-light row only; the band below it, around
+   the library button, drags through the sidebar title instead, so the
+   strip never swallows a click on the button. With no traffic lights (web
+   client, full screen) there is no window to drag and no strip at all — it
+   sat over the whole library button there. */
+.titlebar::before { bottom: auto; height: 38px; }
+body.no-traffic-lights .titlebar::before { display: none; }
 .no-drag, button, input, select, textarea, .search-box, .filter-control, .size-control, .tag-editor { -webkit-app-region: no-drag; }
 .title-actions { position: relative; pointer-events: auto; -webkit-app-region: no-drag; }
 .title-actions * { pointer-events: auto; -webkit-app-region: no-drag; }
@@ -192,12 +199,18 @@ button:disabled { cursor: default; }
 /* Wrapped to two rows: the cluster drops down as a unit and hugs the left
    edge of its row, so the buttons, divider and slider read left-to-right and
    nothing floats right-aligned on the second row. */
-.toolbar.wrapped .toolbar-cluster { flex: 0 0 auto; }
+.toolbar.wrapped .toolbar-cluster { flex: 0 1 auto; }
 .toolbar.wrapped .toolbar-center { justify-content: flex-start; }
+/* A middle column narrower than the whole group (a widened side panel on a
+   tablet) wraps the slider, then the buttons, onto further rows instead of
+   running the group into the side panel. */
+.toolbar .toolbar-cluster, .toolbar .toolbar-center { flex-wrap: wrap; row-gap: 7px; }
+.toolbar.wrapped .toolbar-cluster { max-width: 100%; }
 .toolbar-control-divider { flex: 0 0 auto; width: 1px; height: 20px; background: rgba(247, 248, 248, .1); }
 .sidebar-app-title {
   position: sticky;
   z-index: 4;
+  -webkit-app-region: drag;
   top: 0;
   min-width: 0;
   display: flex;

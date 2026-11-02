@@ -93,6 +93,32 @@ const check = width => `(async () => {
     await new Promise(resolve => setTimeout(resolve, 80));
   })()`);
   await win.webContents.executeJavaScript(check(1180));
+  // Tablet web client: the library button answers taps (no window drag strip
+  // over it), and a widened right panel wraps the toolbar instead of letting
+  // it run into the panel.
+  win.setContentSize(1000, 667);
+  await new Promise(resolve => setTimeout(resolve, 150));
+  await win.webContents.executeJavaScript(`(async () => {
+    const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const assert = (value, message) => { if (!value) throw Error(message); };
+    const button = document.querySelector('#libraryButton');
+    const r = button.getBoundingClientRect();
+    for (const y of [r.top + 4, r.top + r.height / 2, r.bottom - 4]) {
+      const hit = document.elementFromPoint(r.left + r.width / 2, y);
+      assert(button.contains(hit), 'library button covered at y=' + Math.round(y) + ' by ' + (hit?.className || hit?.tagName));
+    }
+    document.documentElement.style.setProperty('--sidebar-width', '280px');
+    document.documentElement.style.setProperty('--inspector-width', '360px');
+    updateToolbarWrapState();
+    await wait(80);
+    updateToolbarWrapState();
+    await wait(40);
+    const edge = document.querySelector('.inspector').getBoundingClientRect().left;
+    for (const control of document.querySelectorAll('.toolbar button, .toolbar .size-control, .toolbar .search-box')) {
+      const box = control.getBoundingClientRect();
+      if (box.width) assert(box.right <= edge + 1, (control.id || control.className) + ' runs into the right panel: ' + Math.round(box.right) + ' > ' + Math.round(edge));
+    }
+  })()`);
   console.log('TOUCH_TARGETS_OK');
   win.destroy(); app.quit();
 })().catch(error => { console.error(error.stack || error); app.exit(1); });
