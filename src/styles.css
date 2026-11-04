@@ -358,7 +358,13 @@ body.no-traffic-lights .app-title-copy > span:first-child { font-size: 12.5px; }
   color: var(--muted-2);
 }
 .panel-button .ui-icon, .panel-button .eagle-ui-icon { width: 14px; height: 14px; }
-.panel-button:hover { background: rgba(255, 255, 255, .05); }
+/* The icon is an <img>, which ignores `color`: dim it to the same greys
+   (--muted-2 off, #dadadf on, against the #f7f8f8 artwork). */
+.panel-button .eagle-ui-icon { opacity: .55; }
+.panel-button.active .eagle-ui-icon { opacity: .88; }
+/* A tap leaves :hover on the button on touch screens, which would keep a
+   just-hidden panel's button lit. */
+@media (hover: hover) { .panel-button:hover { background: rgba(255, 255, 255, .05); } }
 .panel-button.active { color: #dadadf; background: rgba(255, 255, 255, .075); }
 .new-window-control {
   height: 34px;
