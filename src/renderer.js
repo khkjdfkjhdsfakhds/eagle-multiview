@@ -125,8 +125,30 @@ function setSortCascadeEnabled(enabled) {
 // checkbox must show it: a stale unchecked box in a background pane would
 // hide that its next sort change rewrites the whole subtree (B1-02).
 function syncSortCascadeChecks() {
-  for (const check of document.querySelectorAll('.sort-cascade-check')) check.checked = sortCascadeEnabled;
+  for (const check of document.querySelectorAll('.sort-cascade-item .sort-cascade-check')) check.checked = sortCascadeEnabled;
 }
+
+// 顺序应用到文件夹 (src/folder-card-order.js): one preference for every pane
+// and window, like 排序应用到子文件夹. Off is Eagle's behaviour.
+const FOLDER_CARD_SORT_KEY = 'eaglemv.folderCardSort';
+let folderCardSortEnabled = false;
+try { folderCardSortEnabled = localStorage.getItem(FOLDER_CARD_SORT_KEY) === 'true'; } catch {}
+function syncFolderCardSortChecks() {
+  for (const check of document.querySelectorAll('[data-folder-card-sort]')) check.checked = folderCardSortEnabled;
+}
+function adoptFolderCardSort(enabled) {
+  folderCardSortEnabled = Boolean(enabled);
+  syncFolderCardSortChecks();
+  if (typeof state === 'undefined' || !Array.isArray(state.panes)) return;
+  for (const pane of state.panes) withActivePane(pane.id, () => renderGrid({ preserveScroll: true }));
+}
+function setFolderCardSortEnabled(enabled) {
+  try { localStorage.setItem(FOLDER_CARD_SORT_KEY, String(Boolean(enabled))); } catch {}
+  adoptFolderCardSort(enabled);
+}
+window.addEventListener('storage', event => {
+  if (event.key === FOLDER_CARD_SORT_KEY) adoptFolderCardSort(event.newValue === 'true');
+});
 
 // Another MultiView window may update the shared sort preferences.
 window.addEventListener('storage', event => {
@@ -958,6 +980,10 @@ function paneMarkup(id, index) {
                 <input type="checkbox" id="sortCascadeCheck" class="sort-cascade-check">
                 <span>排序应用到子文件夹</span>
               </label>
+              <label class="sort-popover-item folder-card-sort-item" title="子文件夹卡片也按当前排序显示（名称、日期、随机；其他排序保持 Eagle 顺序）。只改显示，不写入 Eagle">
+                <input type="checkbox" class="sort-cascade-check" data-folder-card-sort>
+                <span>顺序应用到文件夹</span>
+              </label>
               <div class="sort-popover-divider"></div>
               <div class="sort-popover-toggles" role="group" aria-label="显示">
                 <label class="sort-popover-item"><input type="checkbox" class="sort-cascade-check" data-card-display="subfolderContent"><span>显示子文件夹内容</span></label>
@@ -1741,9 +1767,10 @@ function attachManualDrag() {
         // filter or search (E-11). Under another sort the order on screen
         // becomes that manual order (as MultiView 1.8.3 did; Eagle refuses).
         const eagleItems = kind === 'items' && view.kind === 'folder';
-        // Several selected folders have no one order to write into, and
-        // searched folder cards come from different parents.
-        const searchedCards = kind === 'folders' && node.matches('.folder-card') && folderSearchActive();
+        // Several selected folders have no one order to write into, searched
+        // folder cards come from different parents, and sorted ones
+        // (顺序应用到文件夹) would snap back.
+        const searchedCards = kind === 'folders' && node.matches('.folder-card') && (folderSearchActive() || folderCardsSorted());
         const enabled = searchedCards || (kind === 'items' && viewFolderSelection(view)) ? false : eagleItems
           ? supportsManual(view) && !queryFiltersActive(pane.query) && Boolean(libraryFolder(view.id))
           : supportsManual(view);
@@ -1977,9 +2004,13 @@ function renderSortControls() {
       btn.classList.toggle('active', sortable && btn.dataset.sortDir === currentDir);
     }
     const isFolder = state.currentView?.kind === 'folder';
-    const divider = $('#sortCascadeDivider');
+    // Folder cards show in the library root and folders, and as folder
+    // search hits (also in 全部).
+    const hasFolderCards = ['root', 'folder', 'all'].includes(state.currentView?.kind);
+    $('#sortCascadeDivider')?.classList.toggle('hidden', !hasFolderCards);
+    popover.querySelector('.folder-card-sort-item')?.classList.toggle('hidden', !hasFolderCards);
+    syncFolderCardSortChecks();
     const cascadeItem = $('#sortCascadeItem');
-    if (divider) divider.classList.toggle('hidden', !isFolder);
     if (cascadeItem) cascadeItem.classList.toggle('hidden', !isFolder);
     const cascadeCheck = $('#sortCascadeCheck');
     if (cascadeCheck) cascadeCheck.checked = sortCascadeEnabled;
@@ -2110,7 +2141,7 @@ function folderSearchActive() {
 
 function visibleChildFolders() {
   if (!state.library) return [];
-  if (folderSearchActive()) return searchedFolders(state.query.search.trim().toLocaleLowerCase('zh-CN'));
+  if (folderSearchActive()) return sortFolderCards(searchedFolders(state.query.search.trim().toLocaleLowerCase('zh-CN')));
   let folders;
   // 最近使用 filters by the search box like every other folder list (B1-08).
   if (state.currentView.kind === 'recent') folders = state.recentFolders || [];
@@ -2120,10 +2151,24 @@ function visibleChildFolders() {
     folders = state.currentView.kind === 'root'
       ? (state.library.folders || [])
       : (currentFolder()?.children || []);
-    folders = window.EagleMVManualOrder.sort(folders,manualOrder(state.currentView,'folders'));
+    folders = sortFolderCards(window.EagleMVManualOrder.sort(folders,manualOrder(state.currentView,'folders')));
   }
   const keyword = state.query.search.trim().toLocaleLowerCase('zh-CN');
   return keyword ? folders.filter(folder => folder.name.toLocaleLowerCase('zh-CN').includes(keyword)) : folders;
+}
+
+// 顺序应用到文件夹: the cards follow the pane's sort where folders have the
+// property; otherwise (and with it off) Eagle's tree order, or 自定义顺序's.
+function folderCardSortSpec() {
+  const eagleOrder = state.currentView.kind === 'folder' ? window.EagleMVEagleOrder.folderOrder(libraryFolder(state.currentView.id), state.sort) : null;
+  return { sort: state.sort, sortDir: state.sortDir, seed: state.randomSeed, eagleOrder };
+}
+function sortFolderCards(folders) {
+  return folderCardSortEnabled ? window.EagleMVFolderCardOrder.sortFolders(folders, folderCardSortSpec()) : folders;
+}
+// Dragging cards into a new order cannot show while a sort decides it.
+function folderCardsSorted() {
+  return folderCardSortEnabled && Boolean(window.EagleMVFolderCardOrder.effectiveSort(folderCardSortSpec()));
 }
 
 function rememberRecentFolderUsage(folderId) {
@@ -13274,6 +13319,10 @@ function bindPaneEvents(paneId) {
       );
       toast('已将当前排序应用到所有子文件夹');
     }
+  });
+  query('[data-folder-card-sort]')?.addEventListener('change', event => {
+    if (!activatePane(paneId)) { syncFolderCardSortChecks(); return; }
+    setFolderCardSortEnabled(event.target.checked);
   });
   query('#sortSelect').addEventListener('change', event => {
     if (!activatePane(paneId)) return;
