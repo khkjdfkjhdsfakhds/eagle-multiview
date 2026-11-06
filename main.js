@@ -1561,6 +1561,20 @@ function setupMenu() {
   for (const window of BrowserWindow.getAllWindows()) if (window.isFocused()) applyMenuState(window);
 }
 
+function setupDockMenu() {
+  app.dock?.setMenu(Menu.buildFromTemplate([
+    {
+      label: '打开新窗口',
+      click: () => {
+        // A Dock menu click does not activate the app by itself, and the new
+        // window should come up in front of whatever the user was in.
+        app.focus({ steal: true });
+        windowRouter.openDefault().catch(error => logFault('window', '无法打开新窗口', error));
+      }
+    }
+  ]));
+}
+
 let updater = null;
 let updateWindow = null;
 
@@ -3427,6 +3441,7 @@ if (!gotLock) {
     fsp.rm(path.join(app.getPath('userData'), 'temp', 'thumbnails'), { recursive: true, force: true }).catch(() => {});
     setupMenuState();
     setupMenu();
+    setupDockMenu();
     setupIPC();
     setupUpdateIPC();
     await getTextPluginBridge().start().catch(error => logFault('text-bridge', 'TXT 后台连接启动失败；草稿仍可保留', error));

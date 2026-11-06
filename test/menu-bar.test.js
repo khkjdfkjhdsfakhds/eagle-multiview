@@ -21,6 +21,7 @@ function buildMenu({ focus = { editable: false, nativeCopy: false, nativeSelectA
   const edits = [];
   const opened = [];
   let built = null;
+  let dockTemplate = null;
   const contents = {
     send: (channel, payload) => sent.push({ channel, payload }),
     copy: () => edits.push('copy'),
@@ -45,7 +46,11 @@ function buildMenu({ focus = { editable: false, nativeCopy: false, nativeSelectA
     },
     BrowserWindow: { getAllWindows: () => [], fromWebContents: () => window },
     onRPC: () => {},
-    app: { on: () => {} },
+    app: {
+      on: () => {},
+      focus: options => opened.push({ focus: options.steal }),
+      dock: { setMenu: menu => { dockTemplate = menu.template; } }
+    },
     identity: { name: 'Eagle MultiView', profile: null },
     checkForUpdates: () => {},
     windowRouter: { openDefault: async () => opened.push('window') },
@@ -56,8 +61,8 @@ function buildMenu({ focus = { editable: false, nativeCopy: false, nativeSelectA
     isTrustedSender: () => true
   };
   vm.createContext(context);
-  vm.runInContext(`${main.slice(start, end)}\nsetupMenu();`, context);
-  return { template: built, window, sent, edits, opened, items };
+  vm.runInContext(`${main.slice(start, end)}\nsetupDockMenu();\nsetupMenu();`, context);
+  return { template: built, dockTemplate, window, sent, edits, opened, items };
 }
 
 function flatten(list, trail = []) {
@@ -81,6 +86,15 @@ test('menu bar follows Eagle\'s top-level menus (插件 left out) and every role
   for (const item of flatten(template)) {
     if (item.role && item.type !== 'separator') assert.match(item.label || '', /[一-龥]/, `${item.path} has no Chinese label`);
   }
+});
+
+test('the Dock menu opens a new window, brought to the front, through the same route as 文件 › 新建窗口', async () => {
+  const { dockTemplate, opened } = buildMenu();
+  assert.deepEqual(plain(dockTemplate.map(item => item.label)), ['打开新窗口']);
+  dockTemplate[0].click();
+  await Promise.resolve();
+  assert.deepEqual(plain(opened), [{ focus: true }, 'window']);
+  assert.match(main, /setupMenu\(\);\s*setupDockMenu\(\);/, 'set up at startup');
 });
 
 test('MultiView keeps its own shortcuts where Eagle differs; free Eagle keys are added; none is used twice', () => {
