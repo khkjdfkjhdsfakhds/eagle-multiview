@@ -567,6 +567,8 @@ test('transformIndexHTML adds PWA tags for the web build only', () => {
   // does nothing. Measured against the live server before this attribute.
   assert.ok(transformed.includes('<link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">'));
   assert.ok(transformed.includes('apple-mobile-web-app-capable'));
+  // black-translucent left a blank strip below the status bar on a real iPhone.
+  assert.ok(transformed.includes('<meta name="apple-mobile-web-app-status-bar-style" content="black">'));
   assert.ok(transformed.includes('apple-touch-icon'));
   // Without an explicit icon the browser probes /favicon.ico, which 404s.
   assert.ok(transformed.includes('<link rel="icon" href="brand-icon.png">'));

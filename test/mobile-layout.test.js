@@ -23,6 +23,11 @@ test('compact layout turns the side panels into drawers', () => {
   assert.ok(renderer.includes('if (isCompactLayout()) closeDrawers();'), 'navigation closes the drawer');
   assert.ok(styles.includes('body.web-client.drawer-sidebar .sidebar'));
   assert.ok(styles.includes('body.web-client.drawer-inspector .inspector'));
+  // The status bar and selection strip must not cover the drawer's last rows
+  // (the sidebar's 筛选 box was hidden behind the status bar on an iPhone).
+  assert.match(styles, /body\.web-client\.drawer-sidebar \.workspace,\s*body\.web-client\.drawer-inspector \.workspace \{ z-index: 3; \}/);
+  assert.ok(styles.includes('body.web-client.selection-bar-open .sidebar { bottom: calc(62px + env(safe-area-inset-bottom)); }'));
+  assert.ok(styles.includes('body.web-client .sidebar-footer { background: #16181d; padding-bottom: max(10px, env(safe-area-inset-bottom)); }'));
   assert.ok(styles.includes('@media (max-width: 600px)'));
   assert.ok(styles.includes('grid-auto-rows: minmax(72vh, auto)'), 'panes stack vertically on phones');
 });

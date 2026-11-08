@@ -3098,6 +3098,7 @@ body.web-client .content-pane .heading-path-row .breadcrumb button { max-width: 
     width: min(360px, 92vw);
     transform: translateX(105%);
     padding-right: max(16px, env(safe-area-inset-right));
+    padding-bottom: calc(22px + env(safe-area-inset-bottom));
   }
   body.web-client.drawer-sidebar .sidebar,
   body.web-client.drawer-inspector .inspector { transform: none; }
@@ -3112,6 +3113,11 @@ body.web-client .content-pane .heading-path-row .breadcrumb button { max-width: 
   /* Web page: no macOS traffic lights, reclaim the title strip. */
   body.web-client.no-traffic-lights .titlebar { height: 0; min-height: 0; }
   body.web-client .statusbar { padding-bottom: max(6px, env(safe-area-inset-bottom)); }
+  /* The drawers live in .workspace, a stacking context at the status bar's
+     z-index and earlier in the document, so the bar painted over their last
+     rows (the sidebar's 筛选 box). Lift the workspace only while one is open. */
+  body.web-client.drawer-sidebar .workspace,
+  body.web-client.drawer-inspector .workspace { z-index: 3; }
   body.web-client .selection-bar { display: flex; }
   /* The selection strip covers the status bar; give the last row room to
      scroll clear of it. */
@@ -3152,6 +3158,10 @@ body.web-client .content-pane .heading-path-row .breadcrumb button { max-width: 
   }
   /* The selection strip overlays the drawer's last rows. */
   body.web-client.selection-bar-open .inspector { padding-bottom: calc(62px + env(safe-area-inset-bottom)); }
+  /* The sidebar's 筛选 box is pinned to the drawer's bottom, so end the drawer
+     above the strip; the strip already clears the home indicator. */
+  body.web-client.selection-bar-open .sidebar { bottom: calc(62px + env(safe-area-inset-bottom)); }
+  body.web-client.selection-bar-open .sidebar-footer { padding-bottom: 10px; }
 }
 .web-copy-dialog { width: min(520px, calc(100vw - 32px)); max-height: 85vh; overflow: auto; color: var(--text); background: var(--dialog-bg); border: 1px solid var(--dialog-line); border-radius: 12px; padding: 18px; }
 .web-copy-dialog::backdrop { background: rgba(0, 0, 0, .5); }
@@ -3454,9 +3464,9 @@ html:where(.touch-ui) { -webkit-tap-highlight-color: transparent; }
 .site-asset-list .site-asset { display: grid; grid-template-columns: 22px 1fr; gap: 5px; align-items: start; border: 1px solid #555; padding: 8px; min-width: 0; }
 .site-asset img { width: 100%; aspect-ratio: 1; object-fit: contain; grid-column: 2; }
 .site-asset span { grid-column: 1 / -1; overflow-wrap: anywhere; font-size: 12px; }
-/* Web app on iOS (black-translucent status bar, viewport-fit=cover): the
-   toolbar keeps clear of the status bar and a landscape notch (W-09). env()
-   is 0 everywhere else, so desktop and ordinary browsers are unchanged. */
+/* Web page on iOS (viewport-fit=cover): the toolbar keeps clear of the status
+   bar and a landscape notch (W-09). env() is 0 everywhere else, so desktop and
+   ordinary browsers are unchanged. */
 body.web-client .toolbar {
   padding-top: max(7px, env(safe-area-inset-top));
   padding-left: max(13px, env(safe-area-inset-left));
@@ -3582,6 +3592,6 @@ body.web-client .toolbar {
 .sidebar-footer input:focus { border-color: var(--accent); }
 .folder-filter-node { padding-left: calc(var(--filter-depth, 0) * 20px); }
 .folder-row .folder-name b { font-weight: 600; color: var(--accent-text); }
-body.web-client .sidebar-footer { background: #16181d; }
+body.web-client .sidebar-footer { background: #16181d; padding-bottom: max(10px, env(safe-area-inset-bottom)); }
 /* 触控尺寸: dialog buttons at 44px (after the dialogs' own rules). */
 :where(.touch-ui) :is(.feature-dialog, .web-copy-dialog) button { min-height: 44px; padding: 0 18px; }
