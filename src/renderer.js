@@ -5976,8 +5976,14 @@ function renderMultiSelection(count) {
   const pending = !summary;
   const annotation = summary?.annotation || { value: '', mixed: false };
   const url = summary?.url || { value: '', mixed: false };
+  const name = summary?.name || { value: '', mixed: false };
+  const nameField = $('#batchName');
   const annotationField = $('#batchAnnotation');
   const urlField = $('#batchURL');
+  if (document.activeElement !== nameField) {
+    nameField.value = name.value;
+    nameField.placeholder = name.mixed ? '多个名称' : '名称';
+  }
   if (document.activeElement !== annotationField) {
     annotationField.value = annotation.value;
     resizeTextarea(annotationField);
@@ -7338,14 +7344,18 @@ function commitBatchFieldEdit(field, control) {
   const edit = batchFieldEdit;
   batchFieldEdit = null;
   if (!edit || edit.field !== field) return;
-  const value = field === 'url' ? control.value.trim() : control.value;
-  const changed = value !== (field === 'url' ? edit.original.trim() : edit.original);
-  if (changed && edit.ids.length >= 2 && confirmBulkEdit(edit.ids.length)) {
+  const trimmed = field === 'url' || field === 'name';
+  const value = trimmed ? control.value.trim() : control.value;
+  const changed = value !== (trimmed ? edit.original.trim() : edit.original);
+  // A name can't be emptied: clearing the field leaves every name as it was.
+  const allowed = field !== 'name' || value.length > 0;
+  if (changed && allowed && edit.ids.length >= 2 && confirmBulkEdit(edit.ids.length)) {
+    const label = { name: '名称', url: '链接', annotation: '注释' }[field];
     setSelectionFields({
       ids: edit.ids,
       paneId: edit.paneId,
       patch: { [field]: value },
-      successMessage: `已修改 ${edit.ids.length} 个素材的${field === 'url' ? '链接' : '注释'}`
+      successMessage: `已修改 ${edit.ids.length} 个素材的${label}`
     });
   }
   // The selection may have moved while the field held the focus.
@@ -14641,13 +14651,13 @@ function bindEvents() {
   $('#itemExportButton').addEventListener('click', openInspectorExportMenu);
   $('#batchExportButton').addEventListener('click', openInspectorExportMenu);
   bindInspectorSections();
-  for (const [field, selector] of [['annotation', '#batchAnnotation'], ['url', '#batchURL']]) {
+  for (const [field, selector] of [['name', '#batchName'], ['annotation', '#batchAnnotation'], ['url', '#batchURL']]) {
     const control = $(selector);
     control.addEventListener('focus', () => beginBatchFieldEdit(field, control));
     control.addEventListener('blur', () => commitBatchFieldEdit(field, control));
     control.addEventListener('keydown', event => {
-      // Return applies a link; a note takes newlines like the single field.
-      if (field === 'url' && event.key === 'Enter' && !event.isComposing) {
+      // Return applies a name or link; a note takes newlines like the single field.
+      if (field !== 'annotation' && event.key === 'Enter' && !event.isComposing) {
         event.preventDefault();
         control.blur();
       } else if (event.key === 'Escape') {

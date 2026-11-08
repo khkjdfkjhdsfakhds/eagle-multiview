@@ -44,7 +44,7 @@ test('sharedFieldValue shows the common value, or empty when the items differ', 
 test('multi-selection panel has Eagle\'s structure, not a separate batch form', () => {
   const start = html.indexOf('id="multiSelection"');
   const panel = html.slice(start, html.indexOf('</aside>', start));
-  const order = ['id="multiPreview"', '已选 <span id="multiCount">', 'id="batchAnnotation"', 'id="batchURL"',
+  const order = ['id="multiPreview"', '已选 <span id="multiCount">', 'id="batchName"', 'id="batchAnnotation"', 'id="batchURL"',
     'id="sharedTagChips"', 'id="batchTagInput"', 'id="batchFolderChips"', 'id="batchStars"', 'id="batchMeta"', 'id="batchTrashButton"'];
   let at = -1;
   for (const marker of order) {
@@ -131,7 +131,7 @@ test('folder chips open the folder, remove only that folder, and add via the pic
 test('batch note and link apply only when changed, to the items selected at focus', () => {
   const fn = renderer.slice(renderer.indexOf('function commitBatchFieldEdit'), renderer.indexOf('\n}', renderer.indexOf('function commitBatchFieldEdit')));
   assert.ok(fn.includes('ids: edit.ids'));
-  assert.ok(fn.includes('changed && edit.ids.length >= 2 && confirmBulkEdit(edit.ids.length)'));
+  assert.ok(fn.includes('changed && allowed && edit.ids.length >= 2 && confirmBulkEdit(edit.ids.length)'));
   const apply = renderer.slice(renderer.indexOf('async function setSelectionFields'), renderer.indexOf('\n}', renderer.indexOf('async function setSelectionFields')));
   assert.ok(apply.includes('window.eagleMV.mutate({ id, patch, base: item, libraryPath })'), 'field-level conflict check');
   assert.ok(apply.includes('const editsSelection = sameSelection(pane, new Set(ids));'), 'a blur after a click leaves the new selection alone');
@@ -159,3 +159,37 @@ test('state object initializes commentsToken and metadataToken to 0 to prevent N
   assert.match(stateBody, /\bmetadataToken:\s*0\b/, 'state.metadataToken must be initialized to 0');
 });
 
+
+// Beyond Eagle (user request): several selected items can be renamed from
+// the multi-select inspector — every one takes the typed name.
+test('batch name field renames every selected item to the typed name', () => {
+  const source = renderer.slice(renderer.indexOf('function commitBatchFieldEdit'), renderer.indexOf('\n}', renderer.indexOf('function commitBatchFieldEdit')));
+  const run = (original, typed, { ids = ['a', 'b'], confirmed = true } = {}) => {
+    const calls = [];
+    const commit = new Function('state', 'confirmBulkEdit', 'setSelectionFields', 'renderMultiSelection', 'edit',
+      `let batchFieldEdit = edit;\n${source}\n}\nreturn commitBatchFieldEdit;`)(
+      { selected: new Set(ids) }, () => confirmed, payload => calls.push(payload), () => {},
+      { field: 'name', paneId: 'p1', ids, original });
+    commit('name', { value: typed });
+    return calls;
+  };
+  const [call] = run('', '  封面  ');
+  assert.deepEqual(call.patch, { name: '封面' }, 'edge spaces trimmed, like the single name');
+  assert.deepEqual(call.ids, ['a', 'b']);
+  assert.equal(call.successMessage, '已修改 2 个素材的名称');
+  assert.equal(run('封面', '封面').length, 0, 'unchanged name writes nothing');
+  assert.equal(run('封面', '   ').length, 0, 'a name cannot be emptied');
+  assert.equal(run('', '新名', { confirmed: false }).length, 0, '100+ items ask first');
+});
+
+test('batch name field shows the shared name or 多个名称, and Return applies it', () => {
+  assert.deepEqual(sharedFieldValue([{ name: 'a' }, { name: 'a' }], 'name'), { value: 'a', mixed: false });
+  assert.deepEqual(sharedFieldValue([{ name: 'a' }, { name: 'b' }], 'name'), { value: '', mixed: true });
+  const fn = renderer.slice(renderer.indexOf('function renderMultiSelection(count)'), renderer.indexOf('\n}', renderer.indexOf('function renderMultiSelection(count)')));
+  assert.ok(fn.includes('document.activeElement !== nameField'), 'a refresh keeps a name being typed');
+  assert.ok(fn.includes("name.mixed ? '多个名称' : '名称'"));
+  assert.ok(renderer.includes("[['name', '#batchName'], ['annotation', '#batchAnnotation'], ['url', '#batchURL']]"));
+  assert.ok(renderer.includes("if (field !== 'annotation' && event.key === 'Enter' && !event.isComposing)"));
+  const { selectionSummary } = require('../src/pane-state');
+  assert.deepEqual(selectionSummary([{ name: 'x' }, { name: 'x' }]).name, { value: 'x', mixed: false });
+});

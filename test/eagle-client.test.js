@@ -493,15 +493,16 @@ test('selectionSummary reads the inspector fields in chunks of 1000', async () =
   const ids = Array.from({ length: 1500 }, (_, index) => `i${index}`);
   client.request = async (path, options = {}) => {
     client.calls.push({ path, options });
-    return { data: options.body.ids.map(id => ({ id, size: 2, tags: ['t', id], folders: ['f'], star: 3 })) };
+    return { data: options.body.ids.map(id => ({ id, name: id === 'i0' ? 'other' : 'same', size: 2, tags: ['t', id], folders: ['f'], star: 3 })) };
   };
   const summary = await client.selectionSummary(ids);
   assert.equal(client.calls.length, 2);
-  assert.deepEqual(client.calls[0].options.body.fields, ['id', 'size', 'star', 'tags', 'folders', 'annotation', 'url']);
+  assert.deepEqual(client.calls[0].options.body.fields, ['id', 'name', 'size', 'star', 'tags', 'folders', 'annotation', 'url']);
   assert.equal(summary.count, 1500);
   assert.equal(summary.size, 3000);
   assert.deepEqual(summary.tags, ['t']);
   assert.deepEqual(summary.folders, ['f']);
   assert.deepEqual(summary.star, { value: 3, mixed: false });
   assert.deepEqual(summary.annotation, { value: '', mixed: false });
+  assert.deepEqual(summary.name, { value: '', mixed: true }, 'names differ, so the name field shows 多个名称');
 });

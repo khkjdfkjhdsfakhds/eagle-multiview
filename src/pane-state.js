@@ -387,6 +387,7 @@
       size: list.reduce((sum, item) => sum + (Number(item?.size) || 0), 0),
       tags: sharedTags(list),
       folders: sharedFolders(list),
+      name: sharedFieldValue(list, 'name'),
       annotation: sharedFieldValue(list, 'annotation'),
       url: sharedFieldValue(list, 'url'),
       star: sharedFieldValue(list, 'star')
