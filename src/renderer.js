@@ -630,6 +630,13 @@ let activeMarquee = null;
 // click — both must be swallowed without eating the user's next real tap.
 let suppressTouchClickUntil = 0;
 let touchLongPressActive = false;
+// While the finger is still down the menu must not take touches: it opens just
+// before the browser's own long-press, and if that lands on the menu's text
+// Android cancels the touch, which would end a drag before it starts.
+function setTouchLongPressActive(active) {
+  touchLongPressActive = active;
+  document.body.classList.toggle('touch-long-press', active);
+}
 // A touch double-tap also fires dblclick after its two clicks; the taps have
 // already selected and opened, so that dblclick must not open again.
 let lastTouchGridTapAt = 0;
@@ -638,9 +645,9 @@ const TOUCH_LONG_PRESS_SLOP = 12;
 
 // Android WebView turns a touch long-press on a draggable card into a native
 // drag session that never reports its end; the next one leaves Blink stuck in
-// drag mode, dropping every tap and key until a reload. Touch has no drag
-// gesture here (long-press selects and opens the menu), so drags started by a
-// finger or pen are cancelled before any page handler sees them.
+// drag mode, dropping every tap and key until a reload. So native drags
+// started by a finger or pen are cancelled before any page handler sees them;
+// touch drags are src/touch-drag.js's own events, which do get through.
 let lastPointerDownType = 'mouse';
 // 触控尺寸 (src/touch-ui.js): html.touch-ui while the screen is being touched.
 // Rows and cards change height with it, so the grids lay out again.
@@ -653,10 +660,55 @@ window.addEventListener('pointerdown', event => {
   lastPointerDownType = event.pointerType || 'mouse';
 }, true);
 window.addEventListener('dragstart', event => {
-  if (lastPointerDownType === 'mouse') return;
+  if (lastPointerDownType === 'mouse' || event.touchDrag) return;
   event.preventDefault();
   event.stopImmediatePropagation();
 }, true);
+
+// Phones keep the folder tree in a drawer. Holding a drag at the left edge
+// opens it; moving out onto the backdrop, or ending the drag, closes it.
+const TOUCH_DRAG_DRAWER_EDGE = 36;
+const TOUCH_DRAG_DRAWER_HOLD_MS = 450;
+const TOUCH_DRAG_DRAWER_SETTLE_MS = 350;
+let touchDragEdgeSince = 0;
+let touchDragDrawerOpenedAt = 0;
+const touchDrag = window.EagleMVTouchDrag.create({
+  count: () => state.draggingItemIds?.length || 1,
+  onStart: () => {
+    touchDragEdgeSince = 0;
+    touchDragDrawerOpenedAt = 0;
+    hideContextMenu();
+    document.body.classList.add('touch-dragging');
+  },
+  onTick: (point, over) => {
+    if (!isCompactLayout()) return;
+    const now = Date.now();
+    if (state.openDrawer === 'sidebar') {
+      if (touchDragDrawerOpenedAt && over?.id === 'drawerBackdrop' && now - touchDragDrawerOpenedAt > TOUCH_DRAG_DRAWER_SETTLE_MS) {
+        touchDragDrawerOpenedAt = 0;
+        touchDragEdgeSince = 0;
+        closeDrawers();
+      }
+      return;
+    }
+    if (state.openDrawer || point.x > TOUCH_DRAG_DRAWER_EDGE) {
+      touchDragEdgeSince = 0;
+      return;
+    }
+    touchDragEdgeSince ||= now;
+    if (now - touchDragEdgeSince < TOUCH_DRAG_DRAWER_HOLD_MS) return;
+    touchDragDrawerOpenedAt = now;
+    state.openDrawer = 'sidebar';
+    renderPanels();
+  },
+  onEnd: () => {
+    document.body.classList.remove('touch-dragging');
+    if (touchDragDrawerOpenedAt) closeDrawers();
+    // A virtual grid may have dropped the card, and its pointerup with it.
+    setTouchLongPressActive(false);
+    suppressTouchClickUntil = Date.now() + 400;
+  }
+});
 
 // Shared touch long-press: the grid and the folder tree both need "hold to
 // get the menu" with the same timing, the same movement budget, and the same
@@ -683,7 +735,7 @@ function bindTouchLongPress(element, { selector, ignore, onLongPress }) {
         press = null;
         // A virtual grid may have recycled the card meanwhile (a re-render).
         if (!target.isConnected) return;
-        touchLongPressActive = true;
+        setTouchLongPressActive(true);
         onLongPress(target, point);
       }, TOUCH_LONG_PRESS_MS)
     };
@@ -694,7 +746,7 @@ function bindTouchLongPress(element, { selector, ignore, onLongPress }) {
   const settle = () => {
     cancel();
     if (!touchLongPressActive) return;
-    touchLongPressActive = false;
+    setTouchLongPressActive(false);
     // Swallow only the synthetic click that follows this lift-off; a window
     // measured from the press instead would eat the user's next real tap.
     suppressTouchClickUntil = Date.now() + 400;
@@ -13432,8 +13484,10 @@ function bindPaneEvents(paneId) {
     onLongPress: (card, point) => {
       if (!activatePane(paneId)) return;
       triggerTouchLongPress(card, paneId, point);
+      touchDrag.arm(card, point);
     }
   });
+  touchDrag.track(query('#itemGrid'));
   bindTagManagerEvents(paneId, query('#itemGrid'));
   query('#itemGrid').addEventListener('dblclick', event => {
     if (Date.now() - lastTouchGridTapAt < 600) return;
@@ -13524,7 +13578,7 @@ function bindPaneEvents(paneId) {
     const libraryPath = state.library?.path;
     const sourceFolderId = state.currentView.kind === 'folder' ? state.currentView.id : null;
     const sourceFolderIds = paneFolderScope(paneById(paneId), sourceFolderId);
-    if (hasCapability('nativeDrag')) {
+    if (hasCapability('nativeDrag') && !event.touchDrag) {
       // Electron's native file drag must replace Chromium's default HTML5
       // drag session. Leaving the default session alive can make macOS wait
       // indefinitely after dropping into another pane or the folder tree.
@@ -13550,6 +13604,7 @@ function bindPaneEvents(paneId) {
       sourceWindowId: state.windowId,
       libraryPath
     };
+    if (event.touchDrag && hasCapability('nativeDrag')) return;
     window.eagleMV.startDrag({
       ids,
       sourceFolderId,

@@ -3222,6 +3222,61 @@ body.web-client .content-pane .heading-path-row .breadcrumb button { max-width: 
 /* Our long-press owns the gesture: block iOS image callouts and text
    selection flashes inside the grid and the folder tree. */
 :where(.touch-ui) .item-grid, :where(.touch-ui) .item-grid img, :where(.touch-ui) .folder-tree { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+body.touch-long-press .context-menu { pointer-events: none; }
+/* Touch drag (src/touch-drag.js): the picture under the finger, and on phones
+   a tab showing where the folder drawer opens. */
+.touch-drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 200;
+  display: grid;
+  place-items: center;
+  width: 92px;
+  height: 92px;
+  border: 2px solid var(--accent-text);
+  border-radius: 10px;
+  background: #25262b;
+  color: var(--text-soft);
+  font-size: 12px;
+  text-align: center;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, .55);
+  opacity: .94;
+  pointer-events: none;
+}
+.touch-drag-ghost.blocked { border-color: transparent; opacity: .6; }
+.touch-drag-ghost img { width: 100%; height: 100%; border-radius: 8px; object-fit: cover; }
+.touch-drag-ghost span { max-height: 100%; padding: 6px; overflow: hidden; overflow-wrap: anywhere; }
+.touch-drag-ghost b {
+  position: absolute;
+  top: -9px;
+  right: -9px;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 6px;
+  box-sizing: border-box;
+  border-radius: 12px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 13px;
+  line-height: 24px;
+}
+.touch-drag-edge { display: none; }
+body.touch-dragging.compact-layout:not(.drawer-sidebar) .touch-drag-edge {
+  position: fixed;
+  top: 50%;
+  left: 0;
+  z-index: 190;
+  display: block;
+  padding: 14px 6px;
+  border-radius: 0 10px 10px 0;
+  background: var(--accent);
+  color: #fff;
+  font-size: 13px;
+  writing-mode: vertical-rl;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
 /* Android's WebView flashes a grey box over whatever owns the click
    listener — for the grid that is the whole grid. Selection styles are the
    tap feedback. (Inherited, so the root covers every control.) */

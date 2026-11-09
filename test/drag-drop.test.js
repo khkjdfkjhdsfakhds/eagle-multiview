@@ -168,7 +168,7 @@ test('item drag: Electron cancels the default session, the web keeps HTML5 alive
   assert.ok(start >= 0);
   assert.ok(end > start);
   const handler = source.slice(start, end);
-  const capabilityBranch = handler.indexOf("if (hasCapability('nativeDrag'))");
+  const capabilityBranch = handler.indexOf("if (hasCapability('nativeDrag') && !event.touchDrag)");
   const nativeGuard = handler.indexOf("Electron's native file drag must replace");
   const cancelDefault = handler.indexOf('event.preventDefault();', nativeGuard);
   const html5Data = handler.indexOf('event.dataTransfer.setData(window.EagleMVDragDrop.ITEM_TYPE', capabilityBranch);

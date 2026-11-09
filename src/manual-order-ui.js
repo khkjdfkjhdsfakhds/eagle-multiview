@@ -44,7 +44,7 @@
       if (event.target.closest?.('.folder-row[data-folder-node-id]')) return;
       const node = nodeFor(event), ctx = node && context(node, true);
       if (!ctx?.enabled || !event.dataTransfer) return;
-      const native = ctx.kind === 'items' && nativeStart;
+      const native = ctx.kind === 'items' && nativeStart && !event.touchDrag;
       if (busy || (!ctx.ready && !native)) { consume(event); notify('排序数据尚未就绪，请稍后重试'); return; }
       const ids = begin(node,ctx);
       if (!ids?.length) { consume(event); return; }
