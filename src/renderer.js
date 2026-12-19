@@ -6566,6 +6566,56 @@ function syncRatingPlaceholder() {
   stars.dataset.rating = String(rating);
 }
 
+function truncateModelName(value) {
+  const text = String(value ?? '').trim();
+  if (text.length <= 80) return text;
+  const code = text.charCodeAt(79);
+  return text.slice(0, code >= 0xd800 && code <= 0xdbff ? 79 : 80);
+}
+
+/**
+ * Return [key, value] pairs for the parameter list with Model (1st) and
+ * Model family (2nd, omitted when empty or equal to Model) hoisted ahead of
+ * case-insensitively deduplicated entries.
+ */
+function orderedMetadataParams(metadata) {
+  if (!metadata || typeof metadata !== 'object') return [];
+  const rawParams = metadata.params && typeof metadata.params === 'object' && !Array.isArray(metadata.params)
+    ? metadata.params
+    : {};
+  let paramModel = '';
+  let paramModelFamily = '';
+  for (const [key, value] of Object.entries(rawParams)) {
+    if (value === undefined || value === null) continue;
+    const text = String(value).trim();
+    if (!text) continue;
+    const lowKey = String(key).trim().toLowerCase();
+    if (lowKey === 'model' && (!paramModel || key === 'Model')) paramModel = text;
+    else if (lowKey === 'model family' && (!paramModelFamily || key === 'Model family')) paramModelFamily = text;
+  }
+  const topModel = typeof metadata.model === 'string' ? metadata.model.trim() : '';
+  const topFamily = typeof metadata.modelFamily === 'string' ? metadata.modelFamily.trim() : '';
+  const model = topModel || paramModel;
+  const modelFamily = topFamily || paramModelFamily;
+  const normalize = window.EagleMVAIModelMetadata?.normalizeParamsWithModel;
+  let ordered;
+  if (typeof normalize === 'function') {
+    ordered = normalize(rawParams, model, modelFamily);
+  } else {
+    ordered = {};
+    const cleanModel = truncateModelName(model);
+    if (cleanModel) ordered.Model = cleanModel;
+    if (modelFamily && modelFamily !== cleanModel) ordered['Model family'] = modelFamily;
+    for (const [key, value] of Object.entries(rawParams)) {
+      const lowKey = String(key).trim().toLowerCase();
+      if (!lowKey || lowKey === 'model' || lowKey === 'model family' || value === undefined) continue;
+      ordered[key] = value;
+    }
+  }
+  const rank = key => (key === 'Model' ? 0 : key === 'Model family' ? 1 : 2);
+  return Object.entries(ordered).sort((a, b) => rank(a[0]) - rank(b[0]));
+}
+
 function renderGenerationMetadata(metadata) {
   const section = $('#generationMetadataSection');
   if (!metadata) {
@@ -6579,7 +6629,7 @@ function renderGenerationMetadata(metadata) {
   section.dataset.positive = metadata.positive || '';
   section.dataset.negative = metadata.negative || '';
   $('#generationMetadataFormat').textContent = metadata.format || '';
-  const params = Object.entries(metadata.params || {});
+  const params = orderedMetadataParams(metadata);
   const parameterHTML = params.length ? `<div class="metadata-block">
     <span class="metadata-label">参数</span>
     <dl class="metadata-params">${params.map(([key, value]) => `<dt title="${escapeHTML(key)}">${escapeHTML(key)}</dt><dd>${escapeHTML(value)}</dd>`).join('')}</dl>
