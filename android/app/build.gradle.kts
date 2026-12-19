@@ -11,8 +11,8 @@ android {
         applicationId = "com.eaglemultiview.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.8.4"
+        versionCode = 6
+        versionName = "1.8.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

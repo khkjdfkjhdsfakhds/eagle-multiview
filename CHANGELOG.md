@@ -2,6 +2,37 @@
 
 All notable public changes to Eagle MultiView are recorded here.
 
+## 1.8.5 - 2026-12-19
+
+Model recognition for AI generation metadata, virtualized grids and incremental performance work, quick folder navigation and filing dialogs, full-size HEIC previews, and touch and dual-stack web improvements.
+
+### AI generation metadata
+
+- Show `Model` and `Model family` (omitting `Model family` when empty or identical to `Model`) at the top of the inspector's 参数 list across desktop, web, and client-side stealth bitmap reads.
+- Merge 33 NovelAI model hash mappings and multi-field extraction priority (`Source` → `Comment` → `v4_prompt` → `Software`), supporting CasRand Forge EXIF/XMP JPEGs, WebPs, sparse model-only records, big/little-endian UTF-16 `UserComment`, and ExtendedXMP reassembly.
+- Parse modern ComfyUI API graphs and UI-only workflows (including subgraphs, disabled/bypassed nodes, `Reroute`/`Get`/`Set`/`Primitive` unwrapping, and linked switch selectors) for nodes such as `TextEncodeQwenImage21`, `MiniMaxH3ImageConditioning`, `ConditioningZeroOut`, `SamplerCustomAdvanced` + `CFGGuider`, `Power Lora Loader (rgthree)`, `Seed (rgthree)`, and cloud API generation nodes, alongside A1111/Forge, Civitai, SwarmUI, and InvokeAI models.
+- Display generation prompts in the interface font with comma-separated tag wrapping while keeping copied text verbatim.
+
+### Performance
+
+- Virtualize all four grid layouts (自适应, 网格, 瀑布流, 列表) around the visible viewport so large libraries render, scroll, and select quickly.
+- Update the sidebar folder tree in place, size off-screen branches without laying out the full tree, update folder moves optimistically in memory, and prepare drag icons asynchronously before dragging items.
+- Batch filing and tagging writes with immediate source-view updates, patch only changed item cards on cross-window refreshes, check import duplicates with Eagle's header rules, compute thumbnail paths locally, reduce background polling via `stat` checks, and save/refresh the search index incrementally.
+- Play desktop video and audio directly from files, show thumbnails before swapped originals in image preview, and hold search/filter queries during IME composition.
+
+### Navigation, search and organization
+
+- Add `⌘J` quick switcher across folders, tags, smart folders, and documents with name/pinyin matching; add the sidebar 筛选 filter box (`⌥⇧F`); match folder names and descriptions in search and list matching folder cards at the top of results.
+- Add Eagle's centered 添加至文件夹… dialog (`⌘⇧J`, context menu, Organize menu) with recent folders, search, multi-select checkboxes, and optional removal from the current folder.
+- Name each window after its panes with collision numbering, add "打开新窗口" to the Dock menu, add the global "顺序应用到文件夹" sort option, restore drag-reordering under name and other non-manual sorts, add batch "名称" editing to the multi-select inspector, and blur text inputs when clicking blank grid space.
+
+### Preview, touch and web
+
+- Render full-size JPEG previews for HEIC/HEIF files on macOS via `sips` (preserving Display P3 and EXIF orientation in a 1 GB LRU cache) instead of Eagle's small thumbnail.
+- Add "显示 › 触控尺寸" (`自动` / `始终` / `关闭`) and touch target sizing across controls for touch Macs, tablets, and phones.
+- Add long-press touch dragging for items and folder cards with tuned hold/menu timing, independent-selection synced dual-pane touch swipes, pointer-down dismissal outside context menus, and touch toggle state fixes.
+- Bind the built-in web server dual-stack for IPv4 and global IPv6 addresses, and fix iPhone home-screen status-bar and drawer bottom spacing.
+
 ## 1.8.4 - 2026-10-20
 
 A full review against Eagle 4.0 and the fixes and parity work that came out of it.

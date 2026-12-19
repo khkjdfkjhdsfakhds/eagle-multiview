@@ -6,8 +6,8 @@ Eagle MultiView 使用说明
 3. 从“文件”菜单或按 Command-Option-N 新建独立窗口。
 4. 每个窗口还可以选择单栏、双栏、三栏或四栏布局；每个视图可以分别停留在不同文件夹、搜索或筛选结果。
 
-当前版本：1.8.4。桌面版仅提供 macOS Apple silicon，停止 Windows 桌面构建和维护；手机和平板另有 Android App。
-完整功能与公开演示截图见 README.md，本版更新见 docs/release-notes-v1.8.4.md。
+当前版本：1.8.5。桌面版仅提供 macOS Apple silicon，停止 Windows 桌面构建和维护；手机和平板另有 Android App。
+完整功能与公开演示截图见 README.md，本版更新见 docs/release-notes-v1.8.5.md。
 
 网页与手机连接
 1. Mac 上保持 Eagle 与 MultiView 运行。
@@ -29,6 +29,12 @@ Android App（1.8.1 起）
 检查更新（Mac）
 - 菜单“Eagle MultiView → 检查更新”，或等待每天一次的自动检查（更新窗口里可关闭自动检查）。
 - 发现新版本可选“跳过此版本”“稍后提醒”或“下载并安装”；下载校验完成后点“立即重启并更新”，或选“稍后”在下次退出时安装。
+
+1.8.5 更新
+- 检查器「生成元数据 → 参数」前两行固定展示 Model 与 Model family，支持 33 个 NovelAI 模型哈希、CasRand Forge EXIF/XMP JPG/WebP、A1111/SwarmUI/Civitai/InvokeAI，以及 ComfyUI 现代编码/API 生图节点与界面工作流追踪。
+- 四种网格视图全部改用虚拟化渲染，大幅优化大资料库、文件夹树展开与拖拽、批量归类及跨窗口局部刷新性能；桌面视频/音频直接读原文件，图片先缩略图后无缝换原图。
+- 新增 Command-J 快速切换面板（文件夹/标签/智能文件夹/文档，支持拼音）、侧栏筛选框（Option-Shift-F）、搜索命中文件夹卡片、居中「添加至文件夹…」对话框（Command-Shift-J）、多窗口视图标题、批量改名与顺序应用到文件夹。
+- 新增 macOS HEIC/HEIF 全尺寸预览、「显示 › 触控尺寸」（自动/始终/关闭）、触屏长按拖拽、双栈 IPv4/IPv6 局域网 Web 访问，以及多项移动端与触屏体验修复。
 
 1.8.4 更新（对照 Eagle 4.0 整体审查）
 - 菜单栏按 Eagle 4.0 重排，补上原版的 Command 快捷键（Command-N 新建、Command-E 导出、Command-L 切换资源库、Command-T 添加标签、Command-Option-F 在“全部”搜索、Command-Shift-F 筛选器等）；“Web 访问…”移到 Eagle MultiView 菜单。
