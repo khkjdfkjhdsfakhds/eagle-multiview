@@ -99,7 +99,10 @@ test('parses ComfyUI prompt graph', () => {
   assert.equal(metadata.format, 'ComfyUI');
   assert.equal(metadata.positive, 'sunset city');
   assert.equal(metadata.negative, 'blurry');
-  assert.equal(metadata.params.Model, 'model.safetensors');
+  assert.equal(metadata.model, 'model');
+  assert.equal(metadata.modelFamily, '其它模型');
+  assert.equal(metadata.params.Model, 'model');
+  assert.equal(metadata.params['Model family'], '其它模型');
 });
 
 test('parses NovelAI metadata bundle from JPEG EXIF UserComment', () => {
