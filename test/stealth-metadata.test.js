@@ -85,3 +85,123 @@ test('stealth text parses as NovelAI or SD parameters and object values stay rea
   assert.equal(nai.params.Sampler, '{"name":"k_euler","smea":true}');
   assert.equal(parseStealthText('just words'), null);
 });
+
+test('Slice 1: parseNovelAI & parseNovelAIExif support Source, Comment objects, EXIF prefixes, sparse records, and DA-19 guards', () => {
+  const { parseNovelAI, parseNovelAIExif } = require('../src/novelai-metadata');
+
+  const withSource = parseNovelAI(
+    '1girl',
+    { uc: 'lowres', steps: 28, seed: 42, model: 'nai-diffusion-3' },
+    'NovelAI',
+    'NovelAI Diffusion V5 0ADF9AB7'
+  );
+  assert.equal(withSource.model, 'NovelAI Diffusion V5 0ADF9AB7');
+  assert.equal(withSource.modelFamily, 'NAI V5 Full');
+  assert.deepEqual(Object.keys(withSource.params).slice(0, 2), ['Model', 'Model family']);
+  assert.equal(withSource.params.Model, 'NovelAI Diffusion V5 0ADF9AB7');
+  assert.equal(withSource.params['Model family'], 'NAI V5 Full');
+
+  for (const prefix of ['\0\ufeffASCII\0\0\0', 'UNICODE\0', 'JIS\0\0\0\0\0']) {
+    const bundle = {
+      Software: 'NovelAI',
+      Source: 'NovelAI Diffusion V4.5 B5A2A797',
+      Description: '',
+      Comment: { steps: 28, seed: 42, sampler: 'k_euler_ancestral' }
+    };
+    const parsed = parseNovelAIExif(`${prefix}${JSON.stringify(bundle)}`);
+    assert.equal(parsed?.format, 'NovelAI');
+    assert.equal(parsed.model, 'NovelAI Diffusion V4.5 B5A2A797');
+    assert.equal(parsed.modelFamily, 'NAI V4.5 Curated');
+    assert.equal(parsed.params.Sampler, 'k_euler_ancestral');
+  }
+
+  for (const desc of [undefined, '', '   ']) {
+    const sparse = parseNovelAIExif(JSON.stringify({
+      Software: 'NovelAI',
+      ...(desc !== undefined ? { Description: desc } : {}),
+      Comment: JSON.stringify({ steps: 28, seed: 42, sampler: 'k_euler_ancestral' })
+    }));
+    assert.equal(sparse?.format, 'NovelAI');
+    assert.equal(sparse.params.Steps, '28');
+  }
+
+  const negatives = [
+    ['Notes', '{"steps":3}', '', ''],
+    ['', '{}', 'NovelAI', ''],
+    ['', '{"steps":28}', 'Unrelated', ''],
+    ['', '{"steps":28}', '', ''],
+    ['', '{"unrelated":true}', 'NovelAI', ''],
+    ['', 'not-json', 'NovelAI', ''],
+    [42, '{"steps":28}', 'NovelAI', '']
+  ];
+  for (const [description, comment, software, source] of negatives) {
+    assert.equal(parseNovelAI(description, comment, software, source), null);
+  }
+  assert.equal(parseNovelAIExif(JSON.stringify({ Software: 'NovelAI', Description: 42, Comment: '{"steps":28}' })), null);
+  assert.equal(parseNovelAIExif(JSON.stringify({ Software: 'NovelAI', Description: '', Comment: '{}' })), null);
+});
+
+test('Slice 2: parseA1111 handles A1111 paths, Civitai resources, SwarmUI JSON, model hoisting, and UMD browser fallback', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const { parseA1111 } = require('../src/novelai-metadata');
+
+  const a1111 = parseA1111('1girl\nNegative prompt: lowres\nSteps: 28, Sampler: Euler a, Model: "checkpoints/hassakuXLIllustrious_v21.safetensors", Seed: 42');
+  assert.equal(a1111.model, 'hassakuXLIllustrious_v21');
+  assert.equal(a1111.modelFamily, 'Illustrious');
+  assert.deepEqual(Object.keys(a1111.params).slice(0, 2), ['Model', 'Model family']);
+  assert.equal(a1111.params.Model, 'hassakuXLIllustrious_v21');
+  assert.equal(a1111.params['Model family'], 'Illustrious');
+
+  const civitai = parseA1111('anime portrait\nNegative prompt: bad\nSteps: 30, Sampler: DPM++ 2M, Civitai resources: [{"type":"lora","modelName":"Detailer"},{"type":"checkpoint","modelName":"Author/SDXL-Mix","modelVersionName":"v1.0"}]');
+  assert.equal(civitai.model, 'Author/SDXL-Mix v1.0');
+  assert.equal(civitai.modelFamily, 'SDXL');
+  assert.deepEqual(Object.keys(civitai.params).slice(0, 2), ['Model', 'Model family']);
+
+  const swarm = parseA1111(JSON.stringify({
+    sui_image_params: {
+      prompt: 'cyberpunk street <lora:neon:0.4>',
+      negativeprompt: 'blurry',
+      model: 'models/unet/z_image/turbo.safetensors',
+      steps: 20,
+      cfgscale: 6.5,
+      seed: 99,
+      sampler: 'euler',
+      scheduler: 'simple',
+      width: 1024,
+      height: 1024,
+      loras: ['detail_v2'],
+      loraweights: [0.75]
+    }
+  }));
+  assert.equal(swarm?.format, 'SwarmUI');
+  assert.equal(swarm.positive, 'cyberpunk street <lora:neon:0.4>');
+  assert.equal(swarm.negative, 'blurry');
+  assert.equal(swarm.model, 'z_image/turbo');
+  assert.equal(swarm.modelFamily, 'Z-Image');
+  assert.deepEqual(Object.keys(swarm.params).slice(0, 2), ['Model', 'Model family']);
+  assert.equal(swarm.params.Steps, '20');
+  assert.equal(swarm.params['CFG scale'], '6.5');
+  assert.equal(swarm.params.Size, '1024x1024');
+  assert.deepEqual(swarm.loras, [{ name: 'detail_v2', weight: 0.75 }, { name: 'neon', weight: 0.4 }]);
+
+  // Browser UMD with and without EagleMVAIModelMetadata loaded
+  const naiSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'novelai-metadata.js'), 'utf8');
+  const aiSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'ai-model-metadata.js'), 'utf8');
+
+  const winNoModel = {};
+  vm.runInContext(naiSource, vm.createContext({ window: winNoModel, globalThis: winNoModel }));
+  const fallbackResult = winNoModel.EagleMVNovelAIMetadata.parseA1111('cat\nSteps: 20, Model: flux1-dev.safetensors');
+  assert.equal(fallbackResult.format, 'Automatic1111 / FORGE');
+  assert.equal(fallbackResult.params.Model, 'flux1-dev.safetensors');
+
+  const winWithModel = {};
+  const ctxWithModel = vm.createContext({ window: winWithModel, globalThis: winWithModel });
+  vm.runInContext(aiSource, ctxWithModel);
+  vm.runInContext(naiSource, ctxWithModel);
+  const browserResult = winWithModel.EagleMVNovelAIMetadata.parseA1111('cat\nSteps: 20, Model: checkpoints/flux1-dev.safetensors');
+  assert.equal(browserResult.model, 'flux1-dev');
+  assert.equal(browserResult.modelFamily, 'FLUX');
+  assert.deepEqual(Object.keys(browserResult.params).slice(0, 2), ['Model', 'Model family']);
+});

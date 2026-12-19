@@ -122,3 +122,55 @@ test('ImageMagick reads files whose names look like patterns or frame selectors 
   assert.equal(sd?.format, 'Automatic1111 / FORGE');
   assert.equal(sd.positive, 'rgb prompt');
 });
+
+test('Slice 5: stealth bitmaps preserve NovelAI Source/model_name+hash and SwarmUI/A1111 models and families', () => {
+  const { parsePam } = require('../lib/stealth-metadata-reader');
+
+  const naiSource = parseStealthMetadataBitmap(bitmapWithPayload({
+    Software: 'NovelAI',
+    Source: 'NovelAI Diffusion V5 0ADF9AB7',
+    Description: 'masterpiece',
+    Comment: JSON.stringify({ uc: 'lowres', steps: 28, seed: 42 })
+  }));
+  assert.equal(naiSource?.format, 'NovelAI');
+  assert.equal(naiSource.model, 'NovelAI Diffusion V5 0ADF9AB7');
+  assert.equal(naiSource.modelFamily, 'NAI V5 Full');
+  assert.deepEqual(Object.keys(naiSource.params).slice(0, 2), ['Model', 'Model family']);
+
+  const naiSparse = parseStealthMetadataBitmap(bitmapWithPayload({
+    Software: 'NovelAI',
+    Description: '',
+    Comment: { model_name: 'NovelAI Diffusion V5', model_hash: '70AB5786', steps: 28, seed: 42 }
+  }, false));
+  assert.equal(naiSparse?.format, 'NovelAI');
+  assert.equal(naiSparse.model, 'NovelAI Diffusion V5 70AB5786');
+  assert.equal(naiSparse.modelFamily, 'NAI V5 Full Turbo');
+
+  const width = 64, height = 64;
+  const swarmText = JSON.stringify({
+    sui_image_params: {
+      prompt: 'forest',
+      negativeprompt: 'blurry',
+      model: 'models/unet/krea2/turbo.safetensors',
+      steps: 20,
+      seed: 12
+    }
+  });
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(Buffer.byteLength(swarmText) * 8);
+  const encoded = Buffer.concat([Buffer.from('stealth_rgbinfo'), length, Buffer.from(swarmText)]);
+  const pixels = Buffer.alloc(width * height * 3, 255);
+  encoded.forEach((value, index) => {
+    for (let bit = 0; bit < 8; bit += 1) {
+      const cursor = index * 8 + bit;
+      const pixel = Math.floor(cursor / 3);
+      pixels[((pixel % height) * width + Math.floor(pixel / height)) * 3 + cursor % 3] = 254 | ((value >> (7 - bit)) & 1);
+    }
+  });
+  const pam = Buffer.concat([Buffer.from(`P7\nWIDTH ${width}\nHEIGHT ${height}\nDEPTH 3\nMAXVAL 255\nTUPLTYPE RGB\nENDHDR\n`), pixels]);
+  const swarmMeta = parseStealthMetadataBitmap(parsePam(pam));
+  assert.equal(swarmMeta?.format, 'SwarmUI');
+  assert.equal(swarmMeta.model, 'krea2/turbo');
+  assert.equal(swarmMeta.modelFamily, 'Krea 2');
+  assert.deepEqual(Object.keys(swarmMeta.params).slice(0, 2), ['Model', 'Model family']);
+});

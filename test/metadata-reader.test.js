@@ -267,3 +267,315 @@ test('readMetadata reads PNG text chunks before and after the image data without
   assert.equal(await readPngTextChunks(jpgFile), null);
   assert.equal(await readMetadata(jpgFile, 'jpg'), null);
 });
+
+test('Slice 1: NovelAI PNG extracts Source, Comment model_name+hash, and hoists Model and Model family', () => {
+  const fromSource = readMetadataBuffer(pngWithText([
+    { key: 'Software', value: 'NovelAI' },
+    { key: 'Source', value: 'NovelAI Diffusion V5 0ADF9AB7' },
+    { key: 'Description', value: '1girl, castle' },
+    { key: 'Comment', value: JSON.stringify({ uc: 'lowres', steps: 28, seed: 42, model: 'nai-diffusion-3' }) }
+  ]), 'png');
+  assert.equal(fromSource.model, 'NovelAI Diffusion V5 0ADF9AB7');
+  assert.equal(fromSource.modelFamily, 'NAI V5 Full');
+  assert.deepEqual(Object.keys(fromSource.params).slice(0, 2), ['Model', 'Model family']);
+
+  const fromModelName = readMetadataBuffer(pngWithText([
+    { key: 'Software', value: 'NovelAI' },
+    { key: 'Description', value: '1girl' },
+    { key: 'Comment', value: JSON.stringify({ uc: 'bad', steps: 28, seed: 7, model_name: 'NovelAI Diffusion V5', model_hash: '70AB5786' }) }
+  ]), 'png');
+  assert.equal(fromModelName.model, 'NovelAI Diffusion V5 70AB5786');
+  assert.equal(fromModelName.modelFamily, 'NAI V5 Full Turbo');
+  assert.equal(fromModelName.params.Model, 'NovelAI Diffusion V5 70AB5786');
+  assert.equal(fromModelName.params['Model family'], 'NAI V5 Full Turbo');
+});
+
+function encodeUtf16BE(text) {
+  const le = Buffer.from(text, 'utf16le');
+  le.swap16();
+  return le;
+}
+
+function buildTiffFromTags({ byteOrder = 'II', ifd0 = [], exifIfd = [], cyclicExif = false } = {}) {
+  const little = byteOrder === 'II';
+  const write16 = (buf, val, off) => little ? buf.writeUInt16LE(val, off) : buf.writeUInt16BE(val, off);
+  const write32 = (buf, val, off) => little ? buf.writeUInt32LE(val, off) : buf.writeUInt32BE(val, off);
+  const hasExifSub = exifIfd.length > 0 || cyclicExif;
+  const ifd0Entries = [...ifd0];
+  if (hasExifSub) ifd0Entries.push({ tag: 0x8769, type: 4, count: 1, inlineOffsetPlaceholder: true });
+
+  const ifd0Offset = 8;
+  const ifd0Size = 2 + ifd0Entries.length * 12 + 4;
+  const exifOffset = ifd0Offset + ifd0Size;
+  const exifSize = exifIfd.length > 0 ? 2 + exifIfd.length * 12 + 4 : 0;
+  let dataCursor = exifOffset + exifSize;
+
+  const chunks = [];
+  const header = Buffer.alloc(8);
+  header.write(byteOrder, 0, 'ascii');
+  write16(header, 42, 2);
+  write32(header, ifd0Offset, 4);
+  chunks.push(header);
+
+  const encodeIfd = entries => {
+    const table = Buffer.alloc(2 + entries.length * 12 + 4);
+    write16(table, entries.length, 0);
+    entries.forEach((entry, idx) => {
+      const base = 2 + idx * 12;
+      write16(table, entry.tag, base);
+      write16(table, entry.type ?? 2, base + 2);
+      if (entry.inlineOffsetPlaceholder) {
+        write32(table, 1, base + 4);
+        write32(table, cyclicExif ? ifd0Offset : exifOffset, base + 8);
+        return;
+      }
+      const bytes = Buffer.isBuffer(entry.bytes) ? entry.bytes : Buffer.from(String(entry.value ?? '') + '\0', 'utf8');
+      const count = entry.count ?? bytes.length;
+      write32(table, count, base + 4);
+      if (bytes.length <= 4) {
+        bytes.copy(table, base + 8);
+      } else {
+        write32(table, dataCursor, base + 8);
+        chunks.push(bytes);
+        dataCursor += bytes.length;
+      }
+    });
+    return table;
+  };
+
+  const ifd0Buf = encodeIfd(ifd0Entries);
+  const exifBuf = exifIfd.length > 0 ? encodeIfd(exifIfd) : Buffer.alloc(0);
+  return Buffer.concat([header, ifd0Buf, exifBuf, ...chunks.slice(1)]);
+}
+
+function jpegFromTiff(tiff, extraSegments = []) {
+  const exif = Buffer.concat([Buffer.from('Exif\0\0', 'binary'), tiff]);
+  const size = Buffer.alloc(2);
+  size.writeUInt16BE(exif.length + 2);
+  return Buffer.concat([
+    Buffer.from([0xff, 0xd8, 0xff, 0xe1]),
+    size,
+    exif,
+    ...extraSegments,
+    Buffer.from([0xff, 0xd9])
+  ]);
+}
+
+function webpFromChunks(riffChunks) {
+  const parts = riffChunks.map(({ fourcc, data }) => {
+    const size = Buffer.alloc(4);
+    size.writeUInt32LE(data.length);
+    const pad = data.length % 2 ? Buffer.alloc(1) : Buffer.alloc(0);
+    return Buffer.concat([Buffer.from(fourcc, 'ascii'), size, data, pad]);
+  });
+  const body = Buffer.concat([Buffer.from('WEBP', 'ascii'), ...parts]);
+  const riffSize = Buffer.alloc(4);
+  riffSize.writeUInt32LE(body.length);
+  return Buffer.concat([Buffer.from('RIFF', 'ascii'), riffSize, body]);
+}
+
+test('Slice 3: EXIF parser handles UTF-16BE UserComment (BOM/zero-byte/CJK), JIS, zeros, XP*, Software/Artist, and IFD cycles', () => {
+  // 1. piexif-style UTF-16BE without BOM inside UNICODE\0
+  const naiBundle = JSON.stringify({
+    Software: 'NovelAI',
+    Source: 'NovelAI Diffusion V5 0ADF9AB7',
+    Description: 'sakura',
+    Comment: JSON.stringify({ uc: 'bad', steps: 28, seed: 101 })
+  });
+  const beComment = Buffer.concat([Buffer.from('UNICODE\0', 'ascii'), encodeUtf16BE(naiBundle)]);
+  const beWebp = webpFromChunks([{ fourcc: 'EXIF', data: buildTiffFromTags({ byteOrder: 'II', exifIfd: [{ tag: 0x9286, type: 7, bytes: beComment }] }) }]);
+  const beParsed = readMetadataBuffer(beWebp, 'webp');
+  assert.equal(beParsed?.format, 'NovelAI');
+  assert.equal(beParsed.positive, 'sakura');
+  assert.equal(beParsed.model, 'NovelAI Diffusion V5 0ADF9AB7');
+  assert.equal(beParsed.modelFamily, 'NAI V5 Full');
+
+  // 2. Pure CJK UTF-16BE without BOM (commonCharScore picks BE over LE)
+  const cjkPayload = '一二三四五六七八九十\nSteps: 20, Model: ponyDiffusionV6XL.safetensors';
+  const cjkBeBytes = Buffer.concat([Buffer.from('UNICODE\0', 'ascii'), encodeUtf16BE(cjkPayload)]);
+  const cjkJpeg = jpegFromTiff(buildTiffFromTags({ byteOrder: 'II', exifIfd: [{ tag: 0x9286, type: 7, bytes: cjkBeBytes }] }));
+  const cjkParsed = readMetadataBuffer(cjkJpeg, 'jpg');
+  assert.equal(cjkParsed?.format, 'Automatic1111 / FORGE');
+  assert.equal(cjkParsed.positive, '一二三四五六七八九十');
+  assert.equal(cjkParsed.model, 'ponyDiffusionV6XL');
+  assert.equal(cjkParsed.modelFamily, 'Pony');
+
+  // 3. UTF-16BE with BOM & 8-byte zero prefix + UTF-16LE BOM
+  const bomPayload = Buffer.concat([Buffer.from([0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xfe, 0xff]), encodeUtf16BE('moon\nSteps: 12, Sampler: Euler')]);
+  const bomJpeg = jpegFromTiff(buildTiffFromTags({ exifIfd: [{ tag: 0x9286, type: 7, bytes: bomPayload }] }));
+  assert.equal(readMetadataBuffer(bomJpeg, 'jpg')?.positive, 'moon');
+
+  // 4. JIS\0\0\0\0\0 Shift-JIS UserComment
+  const jisBytes = Buffer.concat([Buffer.from('JIS\0\0\0\0\0', 'ascii'), Buffer.from([0x8d, 0x95, 0x94, 0xaf]), Buffer.from('\nSteps: 20, Model: flux1-dev.safetensors', 'ascii')]);
+  const jisJpeg = jpegFromTiff(buildTiffFromTags({ exifIfd: [{ tag: 0x9286, type: 7, bytes: jisBytes }] }));
+  const jisParsed = readMetadataBuffer(jisJpeg, 'jpg');
+  assert.equal(jisParsed?.positive, '黒髪');
+  assert.equal(jisParsed.modelFamily, 'FLUX');
+
+  // 5. XPComment UTF-16LE tag (0x9C9C)
+  const xpBytes = Buffer.from('dragon\nSteps: 22, Model: models/unet/krea2/turbo.safetensors\0', 'utf16le');
+  const xpJpeg = jpegFromTiff(buildTiffFromTags({ ifd0: [{ tag: 0x9c9c, type: 1, bytes: xpBytes }] }));
+  const xpParsed = readMetadataBuffer(xpJpeg, 'jpg');
+  assert.equal(xpParsed?.positive, 'dragon');
+  assert.equal(xpParsed.model, 'krea2/turbo');
+  assert.equal(xpParsed.modelFamily, 'Krea 2');
+
+  // 6. EXIF Software + ImageDescription + Artist fallback without UserComment
+  const exifOnlyWebp = webpFromChunks([{
+    fourcc: 'EXIF',
+    data: buildTiffFromTags({
+      byteOrder: 'MM',
+      ifd0: [
+        { tag: 0x010d, value: 'TitleText' },
+        { tag: 0x010e, value: '1girl, clouds' },
+        { tag: 0x0131, value: 'NovelAI' },
+        { tag: 0x013b, value: 'Stable Diffusion XL 9CC2F394' }
+      ]
+    })
+  }]);
+  const exifOnlyParsed = readMetadataBuffer(exifOnlyWebp, 'webp');
+  assert.equal(exifOnlyParsed?.format, 'NovelAI');
+  assert.equal(exifOnlyParsed.positive, '1girl, clouds');
+  assert.equal(exifOnlyParsed.model, 'Stable Diffusion XL 9CC2F394');
+  assert.equal(exifOnlyParsed.modelFamily, 'NAI V3 Furry');
+
+  // 7. Cyclic ExifIFD pointer must terminate cleanly without hanging
+  const cyclicJpeg = jpegFromTiff(buildTiffFromTags({ cyclicExif: true }));
+  assert.equal(readMetadataBuffer(cyclicJpeg, 'jpg'), null);
+});
+
+function jpegSegment(marker, payload) {
+  const size = Buffer.alloc(2);
+  size.writeUInt16BE(payload.length + 2);
+  return Buffer.concat([Buffer.from([0xff, marker]), size, payload]);
+}
+
+function jpegXmpSegment(xml) {
+  return jpegSegment(0xe1, Buffer.concat([Buffer.from('http://ns.adobe.com/xap/1.0/\0', 'ascii'), Buffer.from(xml, 'utf8')]));
+}
+
+test('Slice 4: JPEG APP0/0xFF-padding/RST/COM/XMP, WebP trailing EXIF+XMP, CasRand Forge layout, ComfyUI-before-A1111, and InvokeAI model', () => {
+  // 1. CasRand Forge JPEG layout: 0xFF padding, APP0, RST0 standalone marker, EXIF UserComment (no Source), XMP with photoshop:Source & entities, COM ignored when UserComment present, SOS stops scan
+  const casrandUserComment = JSON.stringify({
+    Title: 'Castle',
+    Description: '1girl &amp; knight',
+    Software: 'NovelAI',
+    Comment: JSON.stringify({ uc: 'lowres', steps: 28, seed: 77, sampler: 'k_euler' })
+  });
+  const casrandTiff = buildTiffFromTags({
+    ifd0: [
+      { tag: 0x010e, value: '1girl & knight' },
+      { tag: 0x0131, value: 'NovelAI' }
+    ],
+    exifIfd: [
+      { tag: 0x9286, type: 7, bytes: Buffer.concat([Buffer.from('ASCII\0\0\0', 'ascii'), Buffer.from(casrandUserComment, 'utf8')]) }
+    ]
+  });
+  const casrandXmp = `<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>
+    <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+      <rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/">
+        <dc:description><rdf:Alt><rdf:li xml:lang="x-default">1girl &amp; knight</rdf:li></rdf:Alt></dc:description>
+        <xmp:CreatorTool>NovelAI</xmp:CreatorTool>
+        <photoshop:Source>NovelAI Diffusion V5 0ADF9AB7</photoshop:Source>
+        <photoshop:Instructions>lowres</photoshop:Instructions>
+      </rdf:Description>
+    </rdf:RDF></x:xmpmeta>`;
+  const casrandJpeg = Buffer.concat([
+    Buffer.from([0xff, 0xd8]),
+    jpegSegment(0xe0, Buffer.from('JFIF\0\x01\x01\x00\x00\x01\x00\x01\x00\x00', 'latin1')),
+    Buffer.from([0xff, 0xff, 0xd0]), // extra 0xFF pad + RST0 standalone marker
+    jpegSegment(0xe1, Buffer.concat([Buffer.from('Exif\0\0', 'ascii'), casrandTiff])),
+    jpegXmpSegment(casrandXmp),
+    Buffer.from([0xff, 0xda, 0x00, 0x08, 0x01, 0x02, 0x03]), // SOS followed by fake COM
+    jpegSegment(0xfe, Buffer.from('Steps: 99, Sampler: FakeAfterSOS', 'utf8')),
+    Buffer.from([0xff, 0xd9])
+  ]);
+  const casrandParsed = readMetadataBuffer(casrandJpeg, 'jpg');
+  assert.equal(casrandParsed?.format, 'NovelAI');
+  assert.equal(casrandParsed.model, 'NovelAI Diffusion V5 0ADF9AB7');
+  assert.equal(casrandParsed.modelFamily, 'NAI V5 Full');
+  assert.equal(casrandParsed.negative, 'lowres');
+
+  // 2. XMP-only fallback (no EXIF) with XML entities unescaped
+  const xmpOnlyJpeg = Buffer.concat([
+    Buffer.from([0xff, 0xd8]),
+    jpegXmpSegment(`<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/">
+      <rdf:Description>
+        <dc:description><rdf:Alt><rdf:li xml:lang="x-default">&lt;1girl&gt;, &quot;smile&quot; &amp; sky</rdf:li></rdf:Alt></dc:description>
+        <xmp:CreatorTool>NovelAI</xmp:CreatorTool>
+        <photoshop:Source>NovelAI Diffusion V4.5 4BDE2A90</photoshop:Source>
+        <photoshop:Instructions>bad &amp; blurry</photoshop:Instructions>
+      </rdf:Description>
+    </rdf:RDF>`),
+    Buffer.from([0xff, 0xd9])
+  ]);
+  const xmpOnlyParsed = readMetadataBuffer(xmpOnlyJpeg, 'jpg');
+  assert.equal(xmpOnlyParsed?.format, 'NovelAI');
+  assert.equal(xmpOnlyParsed.positive, '<1girl>, "smile" & sky');
+  assert.equal(xmpOnlyParsed.negative, 'bad & blurry');
+  assert.equal(xmpOnlyParsed.model, 'NovelAI Diffusion V4.5 4BDE2A90');
+  assert.equal(xmpOnlyParsed.modelFamily, 'NAI V4.5 Full');
+
+  // 3. JPEG COM holding ComfyUI prompt: JSON + XMP attribute holding A1111 parameters (ComfyUI wins when prompt has class_type)
+  const comfyPrompt = JSON.stringify({
+    1: { class_type: 'CLIPTextEncode', inputs: { text: 'comfy sky' } },
+    2: { class_type: 'CLIPTextEncode', inputs: { text: 'ugly' } },
+    3: { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: 'flux1-dev.safetensors' } },
+    4: { class_type: 'KSampler', inputs: { positive: ['1', 0], negative: ['2', 0], steps: 20, cfg: 7, seed: 1, sampler_name: 'euler' } }
+  });
+  const comJpeg = Buffer.concat([
+    Buffer.from([0xff, 0xd8]),
+    jpegXmpSegment('<rdf:Description parameters="a1111 prompt&#10;Steps: 10, Sampler: Euler"/>'),
+    jpegSegment(0xfe, Buffer.from(`prompt: ${comfyPrompt}`, 'utf8')),
+    Buffer.from([0xff, 0xd9])
+  ]);
+  const comParsed = readMetadataBuffer(comJpeg, 'jpg');
+  assert.equal(comParsed?.format, 'ComfyUI');
+  assert.equal(comParsed.positive, 'comfy sky');
+
+  // 4. WebP with VP8 chunk first, then trailing XMP and trailing EXIF chunks
+  const trailingWebp = webpFromChunks([
+    { fourcc: 'VP8 ', data: Buffer.alloc(16, 0x11) },
+    { fourcc: 'XMP ', data: Buffer.from('<rdf:Description xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"><photoshop:Source>NovelAI Diffusion V5 70AB5786</photoshop:Source></rdf:Description>', 'utf8') },
+    {
+      fourcc: 'EXIF',
+      data: buildTiffFromTags({
+        ifd0: [
+          { tag: 0x0131, value: 'NovelAI' },
+          { tag: 0x010e, value: 'trailing webp' }
+        ]
+      })
+    }
+  ]);
+  const trailingParsed = readMetadataBuffer(trailingWebp, 'webp');
+  assert.equal(trailingParsed?.format, 'NovelAI');
+  assert.equal(trailingParsed.positive, 'trailing webp');
+  assert.equal(trailingParsed.model, 'NovelAI Diffusion V5 70AB5786');
+  assert.equal(trailingParsed.modelFamily, 'NAI V5 Full Turbo');
+
+  // 5. InvokeAI populates model, modelFamily, and hoisted params
+  const invoke = readMetadataBuffer(pngWithText([{
+    key: 'invokeai_metadata',
+    value: JSON.stringify({
+      positive_prompt: 'forest',
+      negative_prompt: 'fog',
+      steps: 25,
+      cfg_scale: 7,
+      seed: 12,
+      model: { name: 'checkpoints/hassakuXLIllustrious_v21.safetensors' }
+    })
+  }]), 'png');
+  assert.equal(invoke?.format, 'InvokeAI');
+  assert.equal(invoke.model, 'hassakuXLIllustrious_v21');
+  assert.equal(invoke.modelFamily, 'Illustrious');
+  assert.deepEqual(Object.keys(invoke.params).slice(0, 2), ['Model', 'Model family']);
+
+  // 6. Empty workflow {"nodes":[]} alongside A1111 parameters falls through to A1111
+  const emptyWorkflowA1111 = readMetadataBuffer(pngWithText([
+    { key: 'workflow', value: JSON.stringify({ nodes: [] }) },
+    { key: 'parameters', value: 'sunset\nSteps: 20, Sampler: Euler a, Model: flux1-dev.safetensors' }
+  ]), 'png');
+  assert.equal(emptyWorkflowA1111?.format, 'Automatic1111 / FORGE');
+  assert.equal(emptyWorkflowA1111.model, 'flux1-dev');
+  assert.equal(emptyWorkflowA1111.modelFamily, 'FLUX');
+});
