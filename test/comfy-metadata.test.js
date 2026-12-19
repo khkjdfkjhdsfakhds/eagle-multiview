@@ -575,3 +575,110 @@ test('Slice 5: convertComfyUiWorkflow and parseComfy handle UI-only workflows, s
   assert.equal(uiZeroPrimitive.modelFamily, 'Illustrious');
   assert.equal(uiZeroPrimitive.params.Denoise, '0');
 });
+
+test('Review Fix Slice 3: dual-polarity encoders isolate slot 0/1 even when negative_prompt is omitted or UI widgets are unnamed', () => {
+  // 1) API dual-output node with prompt / positive_prompt and omitted negative_prompt, wired slot 0 -> positive, slot 1 -> negative (including through FluxGuidance)
+  for (const posKey of ['prompt', 'positive_prompt', 'positive', 'text_positive']) {
+    const omittedNegRes = analyzeComfyGraph({
+      1: { class_type: 'UNETLoader', inputs: { unet_name: 'Qwen-Image-2.1.safetensors' } },
+      2: { class_type: 'TextEncodeQwenImage21', inputs: { [posKey]: 'qwen hero scene' } },
+      3: { class_type: 'FluxGuidance', inputs: { conditioning: ['2', 1], guidance: 2.5 } },
+      4: { class_type: 'CFGGuider', inputs: { model: ['1', 0], positive: ['2', 0], negative: ['3', 0], cfg: 1 } },
+      5: { class_type: 'SamplerCustomAdvanced', inputs: { guider: ['4', 0] } }
+    });
+    assert.equal(omittedNegRes.positive, 'qwen hero scene', `${posKey} positive`);
+    assert.equal(omittedNegRes.negative, '', `${posKey} must not leak into slot 1 negative`);
+  }
+
+  // 2) Unnamed UI dual-output text encoder with both positive & negative widgets -> no cross-polarity leak
+  const unnamedDualUi = parseComfy({
+    nodes: [
+      { id: 1, type: 'UNETLoader', widgets_values: ['Qwen-Image-2.1.safetensors'] },
+      { id: 2, type: 'TextEncodeQwenImage21', inputs: [{ name: 'clip', type: 'CLIP', link: null }], widgets_values: ['ui dual positive', 'ui dual negative'] },
+      {
+        id: 3,
+        type: 'KSampler',
+        inputs: [
+          { name: 'model', type: 'MODEL', link: 1 },
+          { name: 'positive', type: 'CONDITIONING', link: 2 },
+          { name: 'negative', type: 'CONDITIONING', link: 3 }
+        ]
+      }
+    ],
+    links: [
+      [1, 1, 0, 3, 0, 'MODEL'],
+      [2, 2, 0, 3, 1, 'CONDITIONING'],
+      [3, 2, 1, 3, 2, 'CONDITIONING']
+    ]
+  }, null);
+  assert.equal(unnamedDualUi.positive, 'ui dual positive');
+  assert.equal(unnamedDualUi.negative, 'ui dual negative');
+
+  // 3) Unnamed UI dual-output text encoder with empty negative widget -> slot 1 negative stays empty
+  const unnamedEmptyNegUi = parseComfy({
+    nodes: [
+      { id: 1, type: 'UNETLoader', widgets_values: ['Qwen-Image-2.1.safetensors'] },
+      { id: 2, type: 'TextEncodeQwenImage21', inputs: [], widgets_values: ['ui positive only', ''] },
+      {
+        id: 3,
+        type: 'KSampler',
+        inputs: [
+          { name: 'model', type: 'MODEL', link: 1 },
+          { name: 'positive', type: 'CONDITIONING', link: 2 },
+          { name: 'negative', type: 'CONDITIONING', link: 3 }
+        ]
+      }
+    ],
+    links: [
+      [1, 1, 0, 3, 0, 'MODEL'],
+      [2, 2, 0, 3, 1, 'CONDITIONING'],
+      [3, 2, 1, 3, 2, 'CONDITIONING']
+    ]
+  }, null);
+  assert.equal(unnamedEmptyNegUi.positive, 'ui positive only');
+  assert.equal(unnamedEmptyNegUi.negative, '');
+
+  // 4) Ordinary 2-node CLIPTextEncode (slot 0 negative) continues to read inputs.text normally
+  const ordinaryTwoNode = analyzeComfyGraph({
+    1: { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: 'sdxl.safetensors' } },
+    2: { class_type: 'CLIPTextEncode', inputs: { text: 'ordinary positive' } },
+    3: { class_type: 'CLIPTextEncode', inputs: { text: 'ordinary negative' } },
+    4: { class_type: 'KSampler', inputs: { model: ['1', 0], positive: ['2', 0], negative: ['3', 0] } }
+  });
+  assert.equal(ordinaryTwoNode.positive, 'ordinary positive');
+  assert.equal(ordinaryTwoNode.negative, 'ordinary negative');
+});
+
+test('Review Fix Slice 5: UI subgraph fan-out and node count are bounded to prevent DoS', () => {
+  // 4-level subgraph fan-out: 15^3 = 3375 leaf scopes * 3 nodes > 10,000 if unbounded
+  const fanoutNodes = count => Array.from({ length: count }, (_, idx) => ({ id: idx + 1, type: 'sub-leaf', widgets_values: ['pos'] }));
+  const fanoutWorkflow = {
+    definitions: {
+      subgraphs: [
+        { id: 'sub-1', nodes: Array.from({ length: 15 }, (_, idx) => ({ id: idx + 1, type: 'sub-2' })), links: [] },
+        { id: 'sub-2', nodes: Array.from({ length: 15 }, (_, idx) => ({ id: idx + 1, type: 'sub-3' })), links: [] },
+        { id: 'sub-3', nodes: fanoutNodes(15), links: [] },
+        { id: 'sub-leaf', nodes: [{ id: 1, type: 'CLIPTextEncode', widgets_values: ['fanout'] }, { id: 2, type: 'Note', widgets_values: ['n'] }], links: [] }
+      ]
+    },
+    nodes: [{ id: 1, type: 'sub-1' }],
+    links: []
+  };
+  const start = Date.now();
+  const convertedFanout = convertComfyUiWorkflow(fanoutWorkflow);
+  assert.ok(Date.now() - start < 500, 'fan-out conversion must stay bounded and fast');
+  assert.ok(convertedFanout);
+  const keys = Object.keys(convertedFanout);
+  const distinctScopes = new Set(keys.map(k => (k.includes(':') ? k.slice(0, k.lastIndexOf(':')) : '')));
+  assert.ok(distinctScopes.size <= 256, `expected <= 256 expanded scopes, got ${distinctScopes.size}`);
+  assert.ok(keys.length <= 10000, `expected <= 10000 nodes, got ${keys.length}`);
+
+  // Large flat node array is capped at MAX_UI_NODES (10,000)
+  const hugeFlat = {
+    nodes: Array.from({ length: 12000 }, (_, idx) => ({ id: idx + 1, type: 'CLIPTextEncode', widgets_values: [`p${idx}`] })),
+    links: []
+  };
+  const convertedFlat = convertComfyUiWorkflow(hugeFlat);
+  assert.ok(convertedFlat);
+  assert.ok(Object.keys(convertedFlat).length <= 10000, `expected <= 10000 flat nodes, got ${Object.keys(convertedFlat).length}`);
+});

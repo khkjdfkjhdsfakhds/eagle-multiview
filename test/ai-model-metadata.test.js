@@ -7,6 +7,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const {
+  truncateModelName,
   stripModelExt,
   cleanModelName,
   cleanMainModelName,
@@ -19,6 +20,7 @@ const {
   classifyModelFamily,
   extractNovelAIModel,
   extractOtherAIModel,
+  orderedParamEntries,
   normalizeParamsWithModel,
   attachModelMetadata
 } = require('../src/ai-model-metadata');
@@ -344,6 +346,18 @@ test('Slice 5: extractNovelAIModel follows Source -> Comment.source -> model_nam
     }),
     'NovelAI Diffusion V5 0ADF9AB7'
   );
+  assert.equal(
+    extractNovelAIModel({ source: '', commentData: {}, software: 'DiffusionModelMetaName.NAIv5 DB276663' }),
+    'DiffusionModelMetaName.NAIv5 DB276663'
+  );
+  assert.equal(
+    extractNovelAIModel({ source: '', commentData: {}, software: 'Stable Diffusion XL C1E1DE52' }),
+    'Stable Diffusion XL C1E1DE52'
+  );
+  assert.equal(
+    extractNovelAIModel({ source: '', commentData: {}, software: 'nai-diffusion-4-curated-preview' }),
+    'nai-diffusion-4-curated-preview'
+  );
 
   assert.equal(extractNovelAIModel({ source: 'Cleaned', commentData: {}, software: 'NovelAI' }), 'Cleaned');
   assert.equal(extractNovelAIModel({ source: '', commentData: {}, software: 'NovelAI' }), 'NovelAI');
@@ -458,11 +472,42 @@ test('Slice 6: UMD script exposes window.EagleMVAIModelMetadata in browser conte
   vm.runInContext(source, context);
   const exposed = windowObj.EagleMVAIModelMetadata;
   assert.ok(exposed && typeof exposed === 'object');
+  assert.equal(typeof exposed.truncateModelName, 'function');
   assert.equal(typeof exposed.cleanMainModelName, 'function');
   assert.equal(typeof exposed.classifyModelFamily, 'function');
   assert.equal(typeof exposed.extractNovelAIModel, 'function');
   assert.equal(typeof exposed.extractOtherAIModel, 'function');
+  assert.equal(typeof exposed.orderedParamEntries, 'function');
   assert.equal(typeof exposed.normalizeParamsWithModel, 'function');
   assert.equal(typeof exposed.attachModelMetadata, 'function');
   assert.equal(Object.keys(exposed.NAI_HASH_FAMILIES).length, 33);
+});
+
+test('Review Fix Slice 1: truncateModelName and orderedParamEntries keep Model/Model family ahead of integer-index keys', () => {
+  assert.equal(truncateModelName('  flux1-dev  '), 'flux1-dev');
+  assert.equal(truncateModelName(`${'a'.repeat(79)}😀`).length, 79);
+  assert.equal(truncateModelName(`${'a'.repeat(85)}`).length, 80);
+
+  const entries = orderedParamEntries(
+    { '1': 'firstNumeric', '0': 'zeroNumeric', Steps: '28', steps: '99', model: 'stale', 'MODEL FAMILY': 'staleFam', Seed: '42' },
+    'flux1-dev',
+    'FLUX'
+  );
+  assert.deepEqual(entries, [
+    ['Model', 'flux1-dev'],
+    ['Model family', 'FLUX'],
+    ['0', 'zeroNumeric'],
+    ['1', 'firstNumeric'],
+    ['Steps', '28'],
+    ['Seed', '42']
+  ]);
+
+  assert.deepEqual(orderedParamEntries({ '1': 'only' }, 'SDXL', 'SDXL'), [
+    ['Model', 'SDXL'],
+    ['1', 'only']
+  ]);
+  assert.deepEqual(orderedParamEntries({ '1': 'only', Model: 'old', 'model family': 'old' }, '', ''), [
+    ['1', 'only']
+  ]);
+  assert.deepEqual(orderedParamEntries(null, 'a', ''), [['Model', 'a']]);
 });

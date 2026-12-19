@@ -93,7 +93,8 @@
   ];
   const NON_GENERATIVE_TOKENS = [' sr ', ' segm ', ' bbox ', ' 4x ', ' llama '];
 
-  function truncate80(value) {
+  /** Trim a model name and cap at 80 UTF-16 code units without splitting surrogate pairs. */
+  function truncateModelName(value) {
     const s = String(value ?? '').trim();
     if (s.length <= MAX_MODEL_NAME_LENGTH) return s;
     let cut = MAX_MODEL_NAME_LENGTH;
@@ -126,7 +127,7 @@
     if (!s) return '';
     const slash = s.lastIndexOf('\\');
     if (slash >= 0 && slash < s.length - 1) s = s.slice(slash + 1);
-    return truncate80(stripModelExt(s).trim());
+    return truncateModelName(stripModelExt(s).trim());
   }
 
   function isGenericModelStem(stem) {
@@ -149,7 +150,7 @@
         break;
       }
     }
-    return truncate80(name);
+    return truncateModelName(name);
   }
 
   /**
@@ -303,6 +304,23 @@
     return !t || /^novelai$/i.test(t) || /^cleaned$/i.test(t);
   }
 
+  /**
+   * Return true when value is an explicit non-placeholder NovelAI model identifier
+   * (e.g. "NovelAI Diffusion V5 0ADF9AB7", "DiffusionModelMetaName.NAIv5 DB276663",
+   * "Stable Diffusion XL C1E1DE52", or "nai-diffusion-*").
+   */
+  function isExplicitNovelAIModelName(value) {
+    const text = String(value ?? '').trim();
+    if (isNaiPlaceholderModel(text)) return false;
+    const low = text.toLowerCase();
+    if (NAI_FURRY_API_RE.test(low) || NAI_API_NAME_RE.test(low) || /\bnai-diffusion-/i.test(low)) {
+      return true;
+    }
+    const hashMatch = text.match(NAI_HASH_RE);
+    if (hashMatch && Boolean(NAI_HASH_FAMILIES[hashMatch[1].toUpperCase()])) return true;
+    return low.includes('naiv4next') || NAI_VERSION_RE.test(low);
+  }
+
   function parseJsonObject(value) {
     if (value && typeof value === 'object' && !Array.isArray(value)) return value;
     if (typeof value !== 'string' || !value.trim()) return null;
@@ -328,12 +346,12 @@
   function extractNovelAIModel(options = {}) {
     const { source, commentData, software } = options && typeof options === 'object' ? options : {};
     const src = String(source ?? '').trim();
-    if (!isNaiPlaceholderModel(src)) return truncate80(src);
+    if (!isNaiPlaceholderModel(src)) return truncateModelName(src);
 
     const obj = parseJsonObject(commentData);
     if (obj) {
       const commentSource = readObjString(obj, 'source');
-      if (!isNaiPlaceholderModel(commentSource)) return truncate80(commentSource);
+      if (!isNaiPlaceholderModel(commentSource)) return truncateModelName(commentSource);
 
       const modelName = readObjString(obj, 'model_name');
       const modelHash = readObjString(obj, 'model_hash');
@@ -341,17 +359,19 @@
         const combined = modelHash && !modelName.toLowerCase().includes(modelHash.toLowerCase())
           ? `${modelName} ${modelHash}`
           : modelName;
-        return truncate80(combined);
+        return truncateModelName(combined);
       }
 
       const commentModel = readObjString(obj, 'model');
-      if (!isNaiPlaceholderModel(commentModel)) return truncate80(commentModel);
+      if (!isNaiPlaceholderModel(commentModel)) return truncateModelName(commentModel);
 
       if (Object.prototype.hasOwnProperty.call(obj, 'v4_prompt') && !src) return 'NovelAI V4+';
     }
 
     const sw = String(software ?? '').trim();
-    if (/diffusion/i.test(sw) && /novelai/i.test(sw)) return truncate80(sw);
+    if ((/diffusion/i.test(sw) && /novelai/i.test(sw)) || isExplicitNovelAIModelName(sw)) {
+      return truncateModelName(sw);
+    }
     return src || 'NovelAI';
   }
 
@@ -398,7 +418,7 @@
     const cleanName = typeof name === 'string' ? name.trim() : '';
     if (!cleanName) return '';
     const cleanVer = typeof version === 'string' ? version.trim() : '';
-    return truncate80(cleanVer ? `${cleanName} ${cleanVer}` : cleanName);
+    return truncateModelName(cleanVer ? `${cleanName} ${cleanVer}` : cleanName);
   }
 
   function extractCivitaiCheckpoint(text) {
@@ -460,25 +480,39 @@
   }
 
   /**
-   * Return a new parameter dictionary with Model (1st) and Model family (2nd,
-   * omitted when empty or equal to Model) hoisted ahead of deduplicated entries.
+   * Return an ordered array of [key, value] entries with Model (1st) and
+   * Model family (2nd, omitted when empty or equal to Model) hoisted ahead of
+   * case-insensitively deduplicated parameter entries. Returns an array so JS
+   * integer-index keys (e.g. "0", "1") cannot jump ahead of "Model".
    */
-  function normalizeParamsWithModel(params, model, modelFamily) {
-    const cleanModel = truncate80(model);
+  function orderedParamEntries(params, model, modelFamily) {
+    const cleanModel = truncateModelName(model);
     const cleanFamily = String(modelFamily ?? '').trim();
-    const ordered = {};
-    if (cleanModel) ordered.Model = cleanModel;
-    if (cleanFamily && cleanFamily !== cleanModel) ordered['Model family'] = cleanFamily;
+    const entries = [];
+    if (cleanModel) entries.push(['Model', cleanModel]);
+    if (cleanFamily && cleanFamily !== cleanModel) entries.push(['Model family', cleanFamily]);
 
     if (params && typeof params === 'object' && !Array.isArray(params)) {
+      const seen = new Set(['model', 'model family']);
       for (const [key, value] of Object.entries(params)) {
         const lowKey = String(key).trim().toLowerCase();
-        if (!lowKey || lowKey === 'model' || lowKey === 'model family') continue;
-        if (value === undefined) continue;
-        ordered[key] = value;
+        if (!lowKey || seen.has(lowKey) || value === undefined) continue;
+        seen.add(lowKey);
+        entries.push([key, value]);
       }
     }
-    return ordered;
+    return entries;
+  }
+
+  /**
+   * Return a new plain parameter dictionary with Model (1st) and Model family
+   * (2nd, omitted when empty or equal to Model) hoisted ahead of deduplicated
+   * entries. Note: plain JS objects always iterate non-negative integer-index
+   * keys (e.g. "0", "1") before string keys; use orderedParamEntries() for
+   * guaranteed display order.
+   */
+  function normalizeParamsWithModel(params, model, modelFamily) {
+    return Object.fromEntries(orderedParamEntries(params, model, modelFamily));
   }
 
   /**
@@ -491,7 +525,7 @@
     const src = String(source ?? result.format ?? '').trim();
     const rawText = String(rawModel ?? '').trim();
     const keepVerbatim = alreadyClean || src.toLowerCase() === 'novelai' || rawText.startsWith(API_MODEL_PREFIX);
-    const model = rawText ? (keepVerbatim ? truncate80(rawText) : cleanMainModelName(rawText)) : '';
+    const model = rawText ? (keepVerbatim ? truncateModelName(rawText) : cleanMainModelName(rawText)) : '';
     const modelFamily = model ? classifyModelFamily(src, model) : '';
     result.model = model;
     result.modelFamily = modelFamily;
@@ -501,6 +535,7 @@
 
   return {
     NAI_HASH_FAMILIES,
+    truncateModelName,
     stripModelExt,
     cleanModelName,
     cleanMainModelName,
@@ -510,8 +545,10 @@
     classifyApiFamily,
     classifySeriesFamily,
     classifyModelFamily,
+    isExplicitNovelAIModelName,
     extractNovelAIModel,
     extractOtherAIModel,
+    orderedParamEntries,
     normalizeParamsWithModel,
     attachModelMetadata
   };

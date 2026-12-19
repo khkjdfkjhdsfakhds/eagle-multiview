@@ -35,17 +35,29 @@
     return value.replace(/\0+$/, '').trim();
   }
 
+  function isExplicitNovelAIModel(value, modelApi) {
+    if (modelApi?.isExplicitNovelAIModelName) return modelApi.isExplicitNovelAIModelName(value);
+    const text = String(value ?? '').trim();
+    if (!text || /^(?:novelai|cleaned)$/i.test(text)) return false;
+    return /(?:novelai diffusion v\d|diffusionmodelmetaname\.naiv|\bnai-diffusion-)/i.test(text);
+  }
+
   function parseNovelAI(description, comment, software = '', source = '') {
     if (description !== undefined && description !== null && typeof description !== 'string') return null;
     const descText = typeof description === 'string' ? description : '';
     const hasDescription = descText.trim().length > 0;
     const data = parseCommentObject(comment);
     const hasCommentObj = data !== null;
-    if (!hasDescription && !hasCommentObj) return null;
+    const hasRawComment = comment !== undefined && comment !== null && (typeof comment !== 'string' || comment.trim().length > 0);
 
     const softwareText = String(software ?? '');
     const sourceText = String(source ?? '');
-    const explicitNovelAi = /\bNovelAI\b/i.test(softwareText) || /\bNovelAI\b|DiffusionModelMetaName\.NAIv/i.test(sourceText);
+    const modelApi = getModelApi();
+    const explicitModelInMeta = isExplicitNovelAIModel(sourceText, modelApi) || isExplicitNovelAIModel(softwareText, modelApi);
+
+    if (!hasDescription && !hasCommentObj && (hasRawComment || !explicitModelInMeta)) return null;
+
+    const explicitNovelAi = /\bNovelAI\b/i.test(softwareText) || /\bNovelAI\b|DiffusionModelMetaName\.NAIv/i.test(sourceText) || explicitModelInMeta;
     const hasGenerationFields = hasCommentObj && (
       data.request_type !== undefined ||
       Number.isFinite(data.steps) ||
@@ -57,7 +69,8 @@
       (typeof data.uc === 'string' && Number.isFinite(data.steps) && Number.isFinite(data.seed)) ||
       (typeof data.uc === 'string' && (typeof data.prompt === 'string' || (data.v4_prompt && typeof data.v4_prompt === 'object')))
     );
-    if (!(explicitNovelAi ? (hasDescription || hasGenerationFields) : generationSignature)) return null;
+    const allowModelOnly = !hasDescription && !hasRawComment && explicitModelInMeta;
+    if (!(allowModelOnly || (explicitNovelAi ? (hasDescription || hasGenerationFields) : generationSignature))) return null;
 
     const obj = data || {};
     const positiveCaption = obj.v4_prompt?.caption;
@@ -82,13 +95,15 @@
     }
     if (obj.width && obj.height) result.params.Size = `${obj.width}x${obj.height}`;
 
-    const modelApi = getModelApi();
     if (modelApi?.extractNovelAIModel && modelApi?.attachModelMetadata) {
       const extractedModel = modelApi.extractNovelAIModel({ source, commentData: obj, software });
       modelApi.attachModelMetadata(result, 'novelai', extractedModel);
     } else {
-      if (obj.model !== undefined) result.params.Model = paramText(obj.model);
-      result.model = typeof result.params.Model === 'string' ? result.params.Model : '';
+      const fallbackModel = obj.model !== undefined ? paramText(obj.model)
+        : (isExplicitNovelAIModel(sourceText, null) ? sourceText.trim()
+          : (isExplicitNovelAIModel(softwareText, null) ? softwareText.trim() : ''));
+      if (fallbackModel) result.params.Model = fallbackModel;
+      result.model = fallbackModel;
       result.modelFamily = '';
     }
     return result;
@@ -110,6 +125,9 @@
         (/\bNovelAI\b/i.test(String(bundle.Software ?? '')) && (bundle.request_type !== undefined || Number.isFinite(bundle.steps) || bundle.sampler !== undefined))
       ) {
         return parseNovelAI(bundle.Description, bundle, bundle.Software, bundle.Source);
+      }
+      if (bundle.Software !== undefined || bundle.Source !== undefined) {
+        return parseNovelAI(bundle.Description, bundle.Comment, bundle.Software, bundle.Source);
       }
       return null;
     } catch { return null; }
@@ -206,5 +224,5 @@
   function parseStealthText(text) {
     return parseNovelAIExif(text) || parseA1111(text);
   }
-  return { parseNovelAI, parseNovelAIExif, parseA1111, parseStealthText, loraWeight };
+  return { parseNovelAI, parseNovelAIExif, parseA1111, parseStealthText, loraWeight, stripExifUserCommentPrefix };
 });

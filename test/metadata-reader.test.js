@@ -582,3 +582,151 @@ test('Slice 4: JPEG APP0/0xFF-padding/RST/COM/XMP, WebP trailing EXIF+XMP, CasRa
   assert.equal(emptyWorkflowA1111.model, 'flux1-dev');
   assert.equal(emptyWorkflowA1111.modelFamily, 'FLUX');
 });
+
+test('Review Fix Slice 2: EXIF Software-only and XMP photoshop:Source-only (including DiffusionModelMetaName.NAIv5 without Software) parse NovelAI metadata', () => {
+  // 1. JPEG with only EXIF Software carrying explicit NAI model (no Description, no Comment)
+  const exifSoftwareOnlyJpeg = jpegFromTiff(buildTiffFromTags({
+    ifd0: [{ tag: 0x0131, value: 'NovelAI Diffusion V5 0ADF9AB7' }]
+  }));
+  const swOnly = readMetadataBuffer(exifSoftwareOnlyJpeg, 'jpg');
+  assert.equal(swOnly?.format, 'NovelAI');
+  assert.equal(swOnly.positive, '');
+  assert.equal(swOnly.model, 'NovelAI Diffusion V5 0ADF9AB7');
+  assert.equal(swOnly.modelFamily, 'NAI V5 Full');
+
+  // 2. JPEG with only XMP photoshop:Source (no dc:description, no xmp:CreatorTool)
+  const xmpSourceOnlyJpeg = Buffer.concat([
+    Buffer.from([0xff, 0xd8]),
+    jpegXmpSegment('<rdf:Description xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"><photoshop:Source>Stable Diffusion XL C1E1DE52</photoshop:Source></rdf:Description>'),
+    Buffer.from([0xff, 0xd9])
+  ]);
+  const srcOnly = readMetadataBuffer(xmpSourceOnlyJpeg, 'jpg');
+  assert.equal(srcOnly?.format, 'NovelAI');
+  assert.equal(srcOnly.model, 'Stable Diffusion XL C1E1DE52');
+  assert.equal(srcOnly.modelFamily, 'NAI V3');
+
+  // 3. XMP photoshop:Source: "DiffusionModelMetaName.NAIv5 DB276663" + dc:description WITHOUT Software
+  const xmpMetaNameJpeg = Buffer.concat([
+    Buffer.from([0xff, 0xd8]),
+    jpegXmpSegment(`<rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/">
+      <dc:description><rdf:Alt><rdf:li xml:lang="x-default">starry shrine, 1girl</rdf:li></rdf:Alt></dc:description>
+      <photoshop:Source>DiffusionModelMetaName.NAIv5 DB276663</photoshop:Source>
+    </rdf:Description>`),
+    Buffer.from([0xff, 0xd9])
+  ]);
+  const metaNameParsed = readMetadataBuffer(xmpMetaNameJpeg, 'jpg');
+  assert.equal(metaNameParsed?.format, 'NovelAI');
+  assert.equal(metaNameParsed.positive, 'starry shrine, 1girl');
+  assert.equal(metaNameParsed.model, 'DiffusionModelMetaName.NAIv5 DB276663');
+  assert.equal(metaNameParsed.modelFamily, 'NAI V5 Curated');
+
+  // 4. Placeholder Software ("NovelAI") alone without Description/Comment stays null
+  const placeholderOnlyJpeg = jpegFromTiff(buildTiffFromTags({
+    ifd0: [{ tag: 0x0131, value: 'NovelAI' }]
+  }));
+  assert.equal(readMetadataBuffer(placeholderOnlyJpeg, 'jpg'), null);
+});
+
+function jpegExtendedXmpSegments(xml, { guid = '0123456789abcdef0123456789abcdef', chunkSize = 120, reverseOrder = false } = {}) {
+  const full = Buffer.from(xml, 'utf8');
+  const prefix = Buffer.from('http://ns.adobe.com/xmp/extension/\0', 'ascii');
+  const guidBuf = Buffer.from(guid, 'ascii');
+  const segments = [];
+  for (let offset = 0; offset < full.length; offset += chunkSize) {
+    const slice = full.subarray(offset, Math.min(full.length, offset + chunkSize));
+    const hdr = Buffer.alloc(8);
+    hdr.writeUInt32BE(full.length, 0);
+    hdr.writeUInt32BE(offset, 4);
+    segments.push(jpegSegment(0xe1, Buffer.concat([prefix, guidBuf, hdr, slice])));
+  }
+  return reverseOrder ? segments.reverse() : segments;
+}
+
+test('Review Fix Slice 4: JPEG ExtendedXMP assembly and non-0xE1 APPx metadata segments (while skipping binary headers)', () => {
+  // 1) Multi-chunk ExtendedXMP (even out-of-order) carrying ComfyUI workflow & prompt
+  const comfyPromptJson = JSON.stringify({
+    1: { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: 'models/checkpoints/flux1-dev.safetensors' } },
+    2: { class_type: 'CLIPTextEncode', inputs: { text: 'extended xmp sky' } },
+    3: { class_type: 'CLIPTextEncode', inputs: { text: 'bad clouds' } },
+    4: { class_type: 'KSampler', inputs: { model: ['1', 0], positive: ['2', 0], negative: ['3', 0], steps: 25, cfg: 4, seed: 88, sampler_name: 'euler' } }
+  });
+  const xmlEscapedPrompt = comfyPromptJson.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const extXml = `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description prompt="${xmlEscapedPrompt}"/></rdf:RDF></x:xmpmeta>`;
+  const extJpeg = Buffer.concat([
+    Buffer.from([0xff, 0xd8]),
+    jpegXmpSegment('<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmpNote:HasExtendedXMP="0123456789abcdef0123456789abcdef"/></rdf:RDF></x:xmpmeta>'),
+    ...jpegExtendedXmpSegments(extXml, { chunkSize: 90, reverseOrder: true }),
+    Buffer.from([0xff, 0xd9])
+  ]);
+  const extParsed = readMetadataBuffer(extJpeg, 'jpg');
+  assert.equal(extParsed?.format, 'ComfyUI');
+  assert.equal(extParsed.positive, 'extended xmp sky');
+  assert.equal(extParsed.negative, 'bad clouds');
+  assert.equal(extParsed.model, 'flux1-dev');
+  assert.equal(extParsed.modelFamily, 'FLUX');
+
+  // 2) Crafted ExtendedXMP claiming > 4 MB total size is safely ignored
+  const oversizedHdr = Buffer.alloc(8);
+  oversizedHdr.writeUInt32BE(8 * 1024 * 1024, 0);
+  oversizedHdr.writeUInt32BE(0, 4);
+  const oversizedExtJpeg = Buffer.concat([
+    Buffer.from([0xff, 0xd8]),
+    jpegSegment(0xe1, Buffer.concat([
+      Buffer.from('http://ns.adobe.com/xmp/extension/\0', 'ascii'),
+      Buffer.from('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'ascii'),
+      oversizedHdr,
+      Buffer.from(`<rdf:Description prompt="${xmlEscapedPrompt}"/>`, 'utf8')
+    ])),
+    Buffer.from([0xff, 0xd9])
+  ]);
+  assert.equal(readMetadataBuffer(oversizedExtJpeg, 'jpg'), null);
+
+  // 3) Non-0xE1 APPx segments: APP15 JSON, APP12 A1111, APP2 XMP
+  const app15Comfy = Buffer.concat([
+    Buffer.from([0xff, 0xd8]),
+    jpegSegment(0xef, Buffer.from(comfyPromptJson, 'utf8')),
+    Buffer.from([0xff, 0xd9])
+  ]);
+  const app15Parsed = readMetadataBuffer(app15Comfy, 'jpg');
+  assert.equal(app15Parsed?.format, 'ComfyUI');
+  assert.equal(app15Parsed.positive, 'extended xmp sky');
+
+  const app12A1111 = Buffer.concat([
+    Buffer.from([0xff, 0xd8]),
+    jpegSegment(0xec, Buffer.from('app12 portrait\nNegative prompt: blurry\nSteps: 22, Sampler: Euler a, Model: ponyDiffusionV6XL.safetensors', 'utf8')),
+    Buffer.from([0xff, 0xd9])
+  ]);
+  const app12Parsed = readMetadataBuffer(app12A1111, 'jpg');
+  assert.equal(app12Parsed?.format, 'Automatic1111 / FORGE');
+  assert.equal(app12Parsed.positive, 'app12 portrait');
+  assert.equal(app12Parsed.modelFamily, 'Pony');
+
+  const app2Xmp = Buffer.concat([
+    Buffer.from([0xff, 0xd8]),
+    jpegSegment(0xe2, Buffer.from('http://ns.adobe.com/xap/1.0/\0<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"><rdf:Description><photoshop:Source>NovelAI Diffusion V5 0ADF9AB7</photoshop:Source></rdf:Description></rdf:RDF>', 'utf8')),
+    Buffer.from([0xff, 0xd9])
+  ]);
+  const app2Parsed = readMetadataBuffer(app2Xmp, 'jpg');
+  assert.equal(app2Parsed?.format, 'NovelAI');
+  assert.equal(app2Parsed.model, 'NovelAI Diffusion V5 0ADF9AB7');
+
+  // 4) Pure binary APPx headers (ICC_PROFILE, Photoshop 3.0, JFIF, Adobe, Ducky, MPF) are skipped even if payload contains marker text
+  const binarySkipped = Buffer.concat([
+    Buffer.from([0xff, 0xd8]),
+    jpegSegment(0xe0, Buffer.from(`JFIF\0${comfyPromptJson}`, 'utf8')),
+    jpegSegment(0xe2, Buffer.from('ICC_PROFILE\0http://ns.adobe.com/xap/1.0/\0<rdf:Description xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"><photoshop:Source>NovelAI Diffusion V5 0ADF9AB7</photoshop:Source></rdf:Description>', 'utf8')),
+    jpegSegment(0xed, Buffer.from(`Photoshop 3.0\0${JSON.stringify({ Software: 'NovelAI', Source: 'NovelAI Diffusion V5 0ADF9AB7', Description: 'fake', Comment: JSON.stringify({ uc: 'bad', steps: 20, seed: 1 }) })}`, 'utf8')),
+    jpegSegment(0xee, Buffer.from(`Adobe\0${comfyPromptJson}`, 'utf8')),
+    jpegSegment(0xec, Buffer.from(`Ducky\0${JSON.stringify({ sui_image_params: { prompt: 'fake', steps: 20, model: 'flux1-dev.safetensors' } })}`, 'utf8')),
+    jpegSegment(0xe2, Buffer.from('MPF\0{"Comment":"{\\"uc\\":\\"bad\\",\\"steps\\":20,\\"seed\\":1}","Software":"NovelAI","Description":"fake"}', 'utf8')),
+    Buffer.from([0xff, 0xd9])
+  ]);
+  assert.equal(readMetadataBuffer(binarySkipped, 'jpg'), null);
+  const binaryWithSteps = Buffer.concat([
+    Buffer.from([0xff, 0xd8]),
+    jpegSegment(0xe2, Buffer.from('ICC_PROFILE\0fake\nSteps: 99, Sampler: Euler', 'utf8')),
+    jpegSegment(0xed, Buffer.from('Photoshop 3.0\0fake\nSteps: 99, Sampler: Euler', 'utf8')),
+    Buffer.from([0xff, 0xd9])
+  ]);
+  assert.equal(readMetadataBuffer(binaryWithSteps, 'jpg', { scanBuffer: Buffer.alloc(0) }), null);
+});

@@ -6566,13 +6566,6 @@ function syncRatingPlaceholder() {
   stars.dataset.rating = String(rating);
 }
 
-function truncateModelName(value) {
-  const text = String(value ?? '').trim();
-  if (text.length <= 80) return text;
-  const code = text.charCodeAt(79);
-  return text.slice(0, code >= 0xd800 && code <= 0xdbff ? 79 : 80);
-}
-
 /**
  * Return [key, value] pairs for the parameter list with Model (1st) and
  * Model family (2nd, omitted when empty or equal to Model) hoisted ahead of
@@ -6597,23 +6590,24 @@ function orderedMetadataParams(metadata) {
   const topFamily = typeof metadata.modelFamily === 'string' ? metadata.modelFamily.trim() : '';
   const model = topModel || paramModel;
   const modelFamily = topFamily || paramModelFamily;
-  const normalize = window.EagleMVAIModelMetadata?.normalizeParamsWithModel;
-  let ordered;
-  if (typeof normalize === 'function') {
-    ordered = normalize(rawParams, model, modelFamily);
-  } else {
-    ordered = {};
-    const cleanModel = truncateModelName(model);
-    if (cleanModel) ordered.Model = cleanModel;
-    if (modelFamily && modelFamily !== cleanModel) ordered['Model family'] = modelFamily;
-    for (const [key, value] of Object.entries(rawParams)) {
-      const lowKey = String(key).trim().toLowerCase();
-      if (!lowKey || lowKey === 'model' || lowKey === 'model family' || value === undefined) continue;
-      ordered[key] = value;
-    }
+  const orderedEntries = window.EagleMVAIModelMetadata?.orderedParamEntries;
+  if (typeof orderedEntries === 'function') {
+    return orderedEntries(rawParams, model, modelFamily);
   }
-  const rank = key => (key === 'Model' ? 0 : key === 'Model family' ? 1 : 2);
-  return Object.entries(ordered).sort((a, b) => rank(a[0]) - rank(b[0]));
+  const entries = [];
+  const cleanModel = model.length > 80
+    ? model.slice(0, model.charCodeAt(79) >= 0xd800 && model.charCodeAt(79) <= 0xdbff ? 79 : 80)
+    : model;
+  if (cleanModel) entries.push(['Model', cleanModel]);
+  if (modelFamily && modelFamily !== cleanModel) entries.push(['Model family', modelFamily]);
+  const seen = new Set(['model', 'model family']);
+  for (const [key, value] of Object.entries(rawParams)) {
+    const lowKey = String(key).trim().toLowerCase();
+    if (!lowKey || seen.has(lowKey) || value === undefined) continue;
+    seen.add(lowKey);
+    entries.push([key, value]);
+  }
+  return entries;
 }
 
 function renderGenerationMetadata(metadata) {

@@ -141,6 +141,49 @@ test('Slice 1: parseNovelAI & parseNovelAIExif support Source, Comment objects, 
   assert.equal(parseNovelAIExif(JSON.stringify({ Software: 'NovelAI', Description: '', Comment: '{}' })), null);
 });
 
+test('Review Fix Slice 2: parseNovelAI recognizes explicit non-placeholder NovelAI model in Software/Source without Description/Comment while preserving DA-19 guards', () => {
+  const { parseNovelAI, parseNovelAIExif } = require('../src/novelai-metadata');
+
+  const cases = [
+    ['NovelAI Diffusion V5 0ADF9AB7', '', 'NovelAI Diffusion V5 0ADF9AB7', 'NAI V5 Full'],
+    ['', 'DiffusionModelMetaName.NAIv5 DB276663', 'DiffusionModelMetaName.NAIv5 DB276663', 'NAI V5 Curated'],
+    ['', 'Stable Diffusion XL C1E1DE52', 'Stable Diffusion XL C1E1DE52', 'NAI V3'],
+    ['', 'nai-diffusion-4-curated-preview', 'nai-diffusion-4-curated-preview', 'NAI V4 Curated'],
+    ['nai-diffusion-furry-3', '', 'nai-diffusion-furry-3', 'NAI V3 Furry'],
+    ['NovelAI', 'NovelAI Diffusion V4.5 B5A2A797', 'NovelAI Diffusion V4.5 B5A2A797', 'NAI V4.5 Curated']
+  ];
+  for (const [software, source, expectedModel, expectedFamily] of cases) {
+    const parsed = parseNovelAI(undefined, undefined, software, source);
+    assert.deepEqual(parsed, {
+      format: 'NovelAI',
+      positive: '',
+      negative: '',
+      characters: [],
+      params: { Model: expectedModel, 'Model family': expectedFamily },
+      loras: [],
+      workflow: null,
+      model: expectedModel,
+      modelFamily: expectedFamily
+    });
+  }
+
+  // Also works when Description/Comment are empty strings or EXIF UserComment JSON bundle
+  const exifModelOnly = parseNovelAIExif(JSON.stringify({ Software: 'NovelAI Diffusion V5 0ADF9AB7' }));
+  assert.equal(exifModelOnly?.format, 'NovelAI');
+  assert.equal(exifModelOnly?.model, 'NovelAI Diffusion V5 0ADF9AB7');
+  assert.equal(exifModelOnly?.modelFamily, 'NAI V5 Full');
+
+  // DA-19 rejections stay intact
+  assert.equal(parseNovelAI('', '{}', 'NovelAI', ''), null);
+  assert.equal(parseNovelAI(undefined, 'not-json', 'NovelAI', ''), null);
+  assert.equal(parseNovelAI(undefined, 'not-json', 'NovelAI Diffusion V5 0ADF9AB7', ''), null);
+  assert.equal(parseNovelAI(undefined, undefined, 'NovelAI', ''), null);
+  assert.equal(parseNovelAI(undefined, undefined, '', 'Cleaned'), null);
+  assert.equal(parseNovelAI(undefined, undefined, 'Stable Diffusion XL', ''), null);
+  assert.equal(parseNovelAI(undefined, undefined, 'Adobe Photoshop', 'Stable Diffusion XL'), null);
+  assert.equal(parseNovelAIExif(JSON.stringify({ Software: 'NovelAI' })), null);
+});
+
 test('Slice 2: parseA1111 handles A1111 paths, Civitai resources, SwarmUI JSON, model hoisting, and UMD browser fallback', () => {
   const fs = require('node:fs');
   const path = require('node:path');

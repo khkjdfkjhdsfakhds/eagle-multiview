@@ -98,6 +98,8 @@ app.on('will-quit', () => fs.rmSync(profile, { recursive: true, force: true }));
 
     // Slice 1: Browser script load order exposes EagleMVAIModelMetadata before EagleMVNovelAIMetadata.
     assert(typeof window.EagleMVAIModelMetadata?.normalizeParamsWithModel === 'function', 'window.EagleMVAIModelMetadata must load in src/index.html');
+    assert(typeof window.EagleMVAIModelMetadata?.orderedParamEntries === 'function', 'window.EagleMVAIModelMetadata.orderedParamEntries must be exposed');
+    assert(typeof window.EagleMVAIModelMetadata?.truncateModelName === 'function', 'window.EagleMVAIModelMetadata.truncateModelName must be exposed');
     const naiBundle = JSON.stringify({
       Software: 'NovelAI',
       Source: 'NovelAI Diffusion V5 0ADF9AB7',
