@@ -6641,6 +6641,41 @@ function renderGenerationMetadata(metadata) {
 let generationMetadataAbort = null;
 const stealthMetadataCache = new Map();
 const STEALTH_METADATA_SETTLE_MS = 150;
+const PLACEHOLDER_MODEL_RE = /^(?:novelai|cleaned|novelai v4\+)$/i;
+
+function isPartialGenerationMetadata(metadata) {
+  if (!metadata) return true;
+  if (metadata.partial) return true;
+  const hasPrompt = Boolean(metadata.positive || metadata.negative || metadata.characters?.length);
+  const hasOtherParams = Boolean(metadata.params && Object.keys(metadata.params).some(key => key !== 'Model' && key !== 'Model family'));
+  return !hasPrompt && !hasOtherParams;
+}
+
+function mergeStealthWithPublicMetadata(publicMetadata, stealthMetadata) {
+  if (!stealthMetadata) return publicMetadata || null;
+  const publicModel = typeof publicMetadata?.model === 'string' ? publicMetadata.model.trim() : '';
+  const stealthModel = typeof stealthMetadata.model === 'string' ? stealthMetadata.model.trim() : '';
+  if (!publicModel || PLACEHOLDER_MODEL_RE.test(publicModel) || (stealthModel && !PLACEHOLDER_MODEL_RE.test(stealthModel))) {
+    return stealthMetadata;
+  }
+  const merged = {
+    ...stealthMetadata,
+    params: stealthMetadata.params && typeof stealthMetadata.params === 'object' ? { ...stealthMetadata.params } : {}
+  };
+  const modelApi = window.EagleMVAIModelMetadata;
+  if (modelApi?.attachModelMetadata) {
+    const modelSource = publicMetadata.format || merged.format || 'novelai';
+    return modelApi.attachModelMetadata(merged, modelSource, publicModel, {
+      alreadyClean: modelSource.toLowerCase() !== 'novelai'
+    });
+  }
+  merged.model = publicModel;
+  merged.modelFamily = publicMetadata.modelFamily || '';
+  merged.params.Model = publicModel;
+  if (merged.modelFamily && merged.modelFamily !== publicModel) merged.params['Model family'] = merged.modelFamily;
+  return merged;
+}
+
 async function loadGenerationMetadata(item) {
   generationMetadataAbort?.abort();
   const controller = new AbortController();
@@ -6650,33 +6685,41 @@ async function loadGenerationMetadata(item) {
   $('#generationMetadataSection').classList.add('hidden');
   metadataViewerFocused = false;
   if (!isImageItem(item)) return;
+  let publicMetadata = null;
   try {
     const result = await window.eagleMV.readMetadata(item.id);
     if (token !== state.metadataToken || state.selected.size !== 1 || !state.selected.has(item.id)) return;
-    let metadata = result?.metadata || null;
-    if (!metadata && ['png', 'webp'].includes(String(item.ext).toLowerCase())) {
+    publicMetadata = result?.metadata || null;
+    let metadata = publicMetadata;
+    if (isPartialGenerationMetadata(publicMetadata) && ['png', 'webp'].includes(String(item.ext).toLowerCase())) {
       const url = mediaURL('original', item.id);
       const key = JSON.stringify([state.library?.path, url, item.modificationTime, item.size]);
-      if (stealthMetadataCache.has(key)) metadata = stealthMetadataCache.get(key);
-      else {
+      let stealthMetadata = null;
+      let hasStealth = false;
+      if (stealthMetadataCache.has(key)) {
+        stealthMetadata = stealthMetadataCache.get(key);
+        hasStealth = true;
+      } else {
         // Arrow-key browsing settles before an original is decoded.
         await new Promise(resolve => setTimeout(resolve, STEALTH_METADATA_SETTLE_MS));
         if (controller.signal.aborted || token !== state.metadataToken || state.selected.size !== 1 || !state.selected.has(item.id)) return;
         const imageURL = url + `?metadata=${encodeURIComponent(JSON.stringify([item.modificationTime, item.size]))}`;
         const result = await window.EagleMVStealthMetadata.inspectImage(imageURL, { signal: controller.signal });
         if (controller.signal.aborted || token !== state.metadataToken || state.selected.size !== 1 || !state.selected.has(item.id)) return;
-        metadata = result?.text ? window.EagleMVNovelAIMetadata.parseStealthText(result.text) : null;
+        stealthMetadata = result?.text ? window.EagleMVNovelAIMetadata.parseStealthText(result.text) : null;
         // Images without a payload are remembered too, so revisiting them is free.
         if (result) {
           if (stealthMetadataCache.size >= 500) stealthMetadataCache.delete(stealthMetadataCache.keys().next().value);
-          stealthMetadataCache.set(key, metadata);
+          stealthMetadataCache.set(key, stealthMetadata);
+          hasStealth = true;
         }
       }
+      if (hasStealth) metadata = mergeStealthWithPublicMetadata(publicMetadata, stealthMetadata);
     }
     if (token !== state.metadataToken || state.selected.size !== 1 || !state.selected.has(item.id)) return;
     renderGenerationMetadata(metadata);
   } catch {
-    if (token === state.metadataToken) renderGenerationMetadata(null);
+    if (token === state.metadataToken) renderGenerationMetadata(publicMetadata);
   }
 }
 

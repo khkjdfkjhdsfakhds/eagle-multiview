@@ -106,6 +106,10 @@
       result.model = fallbackModel;
       result.modelFamily = '';
     }
+    const hasNonModelParams = Object.keys(result.params).some(key => key !== 'Model' && key !== 'Model family');
+    if (!hasDescription && !hasCommentObj && !result.positive && !result.negative && !result.characters.length && !hasNonModelParams) {
+      result.partial = true;
+    }
     return result;
   }
 

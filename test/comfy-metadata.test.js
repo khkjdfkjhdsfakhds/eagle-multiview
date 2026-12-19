@@ -682,3 +682,231 @@ test('Review Fix Slice 5: UI subgraph fan-out and node count are bounded to prev
   assert.ok(convertedFlat);
   assert.ok(Object.keys(convertedFlat).length <= 10000, `expected <= 10000 flat nodes, got ${Object.keys(convertedFlat).length}`);
 });
+
+test('Bug 2: bypassed multi-output UI nodes align output slots to inputs and never copy positive into negative', () => {
+  // 1) Bypassed ControlNetApplyAdvanced with disconnected negative input -> negative stays empty
+  const disconnectedNegWf = {
+    nodes: [
+      { id: 1, type: 'CheckpointLoaderSimple', widgets_values: ['sdxl.safetensors'] },
+      { id: 2, type: 'CLIPTextEncode', widgets_values: ['bypassed positive'] },
+      {
+        id: 3,
+        type: 'ControlNetApplyAdvanced',
+        mode: 4,
+        inputs: [
+          { name: 'positive', type: 'CONDITIONING', link: 2 },
+          { name: 'negative', type: 'CONDITIONING', link: null },
+          { name: 'control_net', type: 'CONTROL_NET', link: null }
+        ],
+        outputs: [
+          { name: 'positive', type: 'CONDITIONING', links: [3] },
+          { name: 'negative', type: 'CONDITIONING', links: [4] }
+        ]
+      },
+      {
+        id: 4,
+        type: 'KSampler',
+        inputs: [
+          { name: 'model', type: 'MODEL', link: 1 },
+          { name: 'positive', type: 'CONDITIONING', link: 3 },
+          { name: 'negative', type: 'CONDITIONING', link: 4 }
+        ]
+      }
+    ],
+    links: [
+      [1, 1, 0, 4, 0, 'MODEL'],
+      [2, 2, 0, 3, 0, 'CONDITIONING'],
+      [3, 3, 0, 4, 1, 'CONDITIONING'],
+      [4, 3, 1, 4, 2, 'CONDITIONING']
+    ]
+  };
+  const res1 = parseComfy(disconnectedNegWf, null);
+  assert.equal(res1.positive, 'bypassed positive');
+  assert.equal(res1.negative, '');
+
+  // 2) Bypassed node with non-matching output names aligns by matching-type slot position
+  const slotAlignedWf = {
+    nodes: [
+      { id: 1, type: 'CheckpointLoaderSimple', widgets_values: ['sdxl.safetensors'] },
+      { id: 2, type: 'CLIPTextEncode', widgets_values: ['pos branch'] },
+      { id: 3, type: 'CLIPTextEncode', widgets_values: ['neg branch'] },
+      {
+        id: 4,
+        type: 'ControlNetApplyAdvanced',
+        mode: 4,
+        inputs: [
+          { name: 'control_net', type: 'CONTROL_NET', link: null },
+          { name: 'positive', type: 'CONDITIONING', link: 2 },
+          { name: 'negative', type: 'CONDITIONING', link: 3 }
+        ],
+        outputs: [
+          { name: 'COND_A', type: 'CONDITIONING', links: [4] },
+          { name: 'COND_B', type: 'CONDITIONING', links: [5] }
+        ]
+      },
+      {
+        id: 5,
+        type: 'KSampler',
+        inputs: [
+          { name: 'model', type: 'MODEL', link: 1 },
+          { name: 'positive', type: 'CONDITIONING', link: 4 },
+          { name: 'negative', type: 'CONDITIONING', link: 5 }
+        ]
+      }
+    ],
+    links: [
+      [1, 1, 0, 5, 0, 'MODEL'],
+      [2, 2, 0, 4, 1, 'CONDITIONING'],
+      [3, 3, 0, 4, 2, 'CONDITIONING'],
+      [4, 4, 0, 5, 1, 'CONDITIONING'],
+      [5, 4, 1, 5, 2, 'CONDITIONING']
+    ]
+  };
+  const res2 = parseComfy(slotAlignedWf, null);
+  assert.equal(res2.positive, 'pos branch');
+  assert.equal(res2.negative, 'neg branch');
+
+  // 3) Ambiguous bypassed node (2 matching inputs, 1 generic output with no name match) stays unresolved
+  const ambiguousWf = {
+    nodes: [
+      { id: 1, type: 'CLIPTextEncode', widgets_values: ['first cond'] },
+      { id: 2, type: 'CLIPTextEncode', widgets_values: ['second cond'] },
+      {
+        id: 3,
+        type: 'ConditioningCombine',
+        mode: 4,
+        inputs: [
+          { name: 'conditioning_1', type: 'CONDITIONING', link: 1 },
+          { name: 'conditioning_2', type: 'CONDITIONING', link: 2 }
+        ],
+        outputs: [
+          { name: 'OUT', type: 'CONDITIONING', links: [3] }
+        ]
+      },
+      {
+        id: 4,
+        type: 'KSampler',
+        inputs: [{ name: 'positive', type: 'CONDITIONING', link: 3 }]
+      }
+    ],
+    links: [
+      [1, 1, 0, 3, 0, 'CONDITIONING'],
+      [2, 2, 0, 3, 1, 'CONDITIONING'],
+      [3, 3, 0, 4, 0, 'CONDITIONING']
+    ]
+  };
+  const convertedAmbiguous = convertComfyUiWorkflow(ambiguousWf);
+  assert.equal(convertedAmbiguous['4'].inputs.positive, undefined);
+});
+
+test('Bug 3: ConditioningZeroOut keeps prompts intentionally empty instead of reviving upstream text via fallback', () => {
+  // 1) KSampler with both positive and negative zeroed downstream of TextEncodeQwenImage21
+  const bothZeroed = parseComfy(null, {
+    1: { class_type: 'UNETLoader', inputs: { unet_name: 'Qwen-Image-2.1.safetensors' } },
+    2: { class_type: 'TextEncodeQwenImage21', inputs: { prompt: 'upstream qwen pos', negative_prompt: 'upstream qwen neg' } },
+    3: { class_type: 'ConditioningZeroOut', inputs: { conditioning: ['2', 0] } },
+    4: { class_type: 'ConditioningZeroOut', inputs: { conditioning: ['2', 1] } },
+    5: { class_type: 'KSampler', inputs: { model: ['1', 0], positive: ['3', 0], negative: ['4', 0], steps: 20 } }
+  });
+  assert.equal(bothZeroed.model, 'Qwen-Image-2.1');
+  assert.equal(bothZeroed.positive, '');
+  assert.equal(bothZeroed.negative, '');
+
+  // 2) SamplerCustomAdvanced + CFGGuider + FluxGuidance -> ConditioningZeroOut (with UI workflow lacking model)
+  const guiderZeroed = parseComfy(
+    {
+      nodes: [
+        { id: 1, type: 'UNETLoader', widgets_values: ['Qwen-Image-2.1.safetensors'] },
+        { id: 2, type: 'TextEncodeQwenImage21', widgets_values: ['ui qwen pos', 'ui qwen neg'] }
+      ],
+      links: []
+    },
+    {
+      1: { class_type: 'TextEncodeQwenImage21', inputs: { prompt: 'api pos', negative_prompt: 'api neg' } },
+      2: { class_type: 'ConditioningZeroOut', inputs: { conditioning: ['1', 0] } },
+      3: { class_type: 'FluxGuidance', inputs: { conditioning: ['2', 0], guidance: 3.5 } },
+      4: { class_type: 'ConditioningZeroOut', inputs: { conditioning: ['1', 1] } },
+      5: { class_type: 'CFGGuider', inputs: { positive: ['3', 0], negative: ['4', 0], cfg: 1 } },
+      6: { class_type: 'SamplerCustomAdvanced', inputs: { guider: ['5', 0] } }
+    }
+  );
+  assert.equal(guiderZeroed.model, 'Qwen-Image-2.1');
+  assert.equal(guiderZeroed.positive, '');
+  assert.equal(guiderZeroed.negative, '');
+
+  // 3) True failed-extraction fallback still works and keeps negative separate from positive
+  const fallbackSeparated = parseComfy(null, {
+    1: { class_type: 'UNETLoader', inputs: { unet_name: 'Qwen-Image-2.1.safetensors' } },
+    2: { class_type: 'TextEncodeQwenImage21', inputs: { prompt: 'fallback pos', negative_prompt: 'fallback neg' } }
+  });
+  assert.equal(fallbackSeparated.positive, 'fallback pos');
+  assert.equal(fallbackSeparated.negative, 'fallback neg');
+});
+
+test('Bug 4: linked selectors (PrimitiveBoolean/PrimitiveInt) in switch nodes pick only the selected branch', () => {
+  // 1) API graph: IfElseNode driven by PrimitiveBoolean(false) picks on_false (Z-Image), not on_true (FLUX)
+  const linkedFalseApi = parseComfy(null, {
+    1: { class_type: 'UNETLoader', inputs: { unet_name: 'flux1-dev.safetensors' } },
+    2: { class_type: 'UNETLoader', inputs: { unet_name: 'z_image_turbo.safetensors' } },
+    3: { class_type: 'PrimitiveBoolean', inputs: { value: false } },
+    4: { class_type: 'IfElseNode', inputs: { boolean: ['3', 0], on_true: ['1', 0], on_false: ['2', 0] } },
+    5: { class_type: 'CLIPTextEncode', inputs: { text: 'switch test' } },
+    6: { class_type: 'KSampler', inputs: { model: ['4', 0], positive: ['5', 0], steps: 20 } }
+  });
+  assert.equal(linkedFalseApi.model, 'z_image_turbo');
+  assert.equal(linkedFalseApi.modelFamily, 'Z-Image');
+
+  // 2) Definitively false selector does NOT fall back to on_true when on_false yields no generative model
+  const falseNoFallback = analyzeComfyGraph({
+    1: { class_type: 'UNETLoader', inputs: { unet_name: 'flux1-dev.safetensors' } },
+    2: { class_type: 'PrimitiveBoolean', inputs: { value: false } },
+    3: { class_type: 'IfElseNode', inputs: { boolean: ['2', 0], on_true: ['1', 0] } },
+    4: { class_type: 'KSampler', inputs: { model: ['3', 0], positive: 'no fallback' } }
+  });
+  assert.equal(falseNoFallback.model, '');
+
+  // 3) UI workflow: PrimitiveBoolean(false) (unnamed widgets_values) driving IfElseNode picks on_false
+  const linkedFalseUi = parseComfy({
+    nodes: [
+      { id: 1, type: 'UNETLoader', widgets_values: ['flux1-dev.safetensors'] },
+      { id: 2, type: 'UNETLoader', widgets_values: ['z_image_turbo.safetensors'] },
+      { id: 3, type: 'PrimitiveBoolean', widgets_values: [false] },
+      {
+        id: 4,
+        type: 'IfElseNode',
+        inputs: [
+          { name: 'boolean', type: 'BOOLEAN', link: 3 },
+          { name: 'on_true', type: 'MODEL', link: 1 },
+          { name: 'on_false', type: 'MODEL', link: 2 }
+        ]
+      },
+      { id: 5, type: 'CLIPTextEncode', widgets_values: ['ui switch test'] },
+      {
+        id: 6,
+        type: 'KSampler',
+        inputs: [
+          { name: 'model', type: 'MODEL', link: 4 },
+          { name: 'positive', type: 'CONDITIONING', link: 5 }
+        ]
+      }
+    ],
+    links: [
+      [1, 1, 0, 4, 1, 'MODEL'],
+      [2, 2, 0, 4, 2, 'MODEL'],
+      [3, 3, 0, 4, 0, 'BOOLEAN'],
+      [4, 4, 0, 6, 0, 'MODEL'],
+      [5, 5, 0, 6, 1, 'CONDITIONING']
+    ]
+  }, null);
+  assert.equal(linkedFalseUi.model, 'z_image_turbo');
+  assert.equal(linkedFalseUi.modelFamily, 'Z-Image');
+
+  // 4) Linked PrimitiveInt(2) in ImpactSwitch selects ONLY input2 (and never falls back to input1)
+  const linkedSelect = analyzeComfyGraph({
+    1: { class_type: 'UNETLoader', inputs: { unet_name: 'flux1-dev.safetensors' } },
+    2: { class_type: 'PrimitiveInt', inputs: { value: 2 } },
+    3: { class_type: 'ImpactSwitch', inputs: { select: ['2', 0], input1: ['1', 0] } },
+    4: { class_type: 'KSampler', inputs: { model: ['3', 0], positive: 'select test' } }
+  });
+  assert.equal(linkedSelect.model, '');
+});

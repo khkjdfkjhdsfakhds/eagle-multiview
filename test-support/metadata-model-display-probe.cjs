@@ -15,13 +15,21 @@ app.on('will-quit', () => fs.rmSync(profile, { recursive: true, force: true }));
 (async () => {
   await app.whenReady();
   let naiStealthFixture = '';
+  let naiNoSourceStealthFixture = '';
+  let plainPngFixture = '';
   let swarmRgbStealthFixture = '';
   protocol.handle('eaglemv', request => {
     const pathname = new URL(request.url).pathname;
     const isSwarm = pathname.includes('swarm-rgb');
-    const url = isSwarm ? swarmRgbStealthFixture : naiStealthFixture;
+    const isNoSource = pathname.includes('nai-no-source');
+    const isPlain = pathname.includes('plain-no-stealth');
+    const url = isSwarm ? swarmRgbStealthFixture
+      : isNoSource ? naiNoSourceStealthFixture
+        : isPlain ? plainPngFixture
+          : naiStealthFixture;
+    const mime = (isSwarm || isNoSource || isPlain) ? 'image/png' : 'image/webp';
     return new Response(Buffer.from(url.split(',')[1], 'base64'), {
-      headers: { 'Content-Type': isSwarm ? 'image/png' : 'image/webp', 'Access-Control-Allow-Origin': '*' }
+      headers: { 'Content-Type': mime, 'Access-Control-Allow-Origin': '*' }
     });
   });
 
@@ -61,6 +69,34 @@ app.on('will-quit', () => fs.rmSync(profile, { recursive: true, force: true }));
     });
     ctx.putImageData(pixels, 0, 0);
     return canvas.toDataURL('image/webp', 0.9);
+  })()`);
+
+  const naiNoSourcePayload = zlib.gzipSync(Buffer.from(JSON.stringify({
+    Software: 'NovelAI',
+    Description: 'stealth garden, sunrise',
+    Comment: JSON.stringify({ uc: 'bad anatomy', steps: 28, seed: 77 })
+  })));
+  const naiNoSourceLen = Buffer.alloc(4);
+  naiNoSourceLen.writeUInt32BE(naiNoSourcePayload.length * 8);
+  const naiNoSourceEncoded = Buffer.concat([Buffer.from('stealth_pngcomp'), naiNoSourceLen, naiNoSourcePayload]);
+  naiNoSourceStealthFixture = await win.webContents.executeJavaScript(`(() => {
+    const bytes = ${JSON.stringify([...naiNoSourceEncoded])};
+    const canvas = document.createElement('canvas'); canvas.width = 96; canvas.height = 96;
+    const ctx = canvas.getContext('2d'); const pixels = ctx.createImageData(96, 96);
+    pixels.data.fill(255);
+    bytes.forEach((byte, index) => {
+      for (let bit = 0; bit < 8; bit++) {
+        const n = index * 8 + bit, x = Math.floor(n / 96), y = n % 96;
+        pixels.data[(y * 96 + x) * 4 + 3] = 254 | ((byte >> (7 - bit)) & 1);
+      }
+    });
+    ctx.putImageData(pixels, 0, 0);
+    return canvas.toDataURL('image/png');
+  })()`);
+  plainPngFixture = await win.webContents.executeJavaScript(`(() => {
+    const canvas = document.createElement('canvas'); canvas.width = 32; canvas.height = 32;
+    const ctx = canvas.getContext('2d'); ctx.fillStyle = '#abcdef'; ctx.fillRect(0, 0, 32, 32);
+    return canvas.toDataURL('image/png');
   })()`);
 
   const swarmText = JSON.stringify({
@@ -299,6 +335,94 @@ app.on('will-quit', () => fs.rmSync(profile, { recursive: true, force: true }));
       ['Model family', 'FLUX']
     ]), 'loaded SwarmUI stealth panel rows mismatch: ' + JSON.stringify(paramRows()));
 
+    // Bug 1: Public partial (model-only) NovelAI metadata still runs stealth inspection, merges public model, and caches stealth-only.
+    const inspectOrig = window.EagleMVStealthMetadata.inspectImage;
+    let inspectCalls = 0;
+    window.EagleMVStealthMetadata.inspectImage = async (...args) => {
+      inspectCalls += 1;
+      return inspectOrig(...args);
+    };
+    try {
+      const partialPng = { id: 'nai-no-source', ext: 'png', size: 505 };
+      const partialWebp = { id: 'nai-alpha', ext: 'webp', size: 506 };
+      const plainPartial = { id: 'plain-no-stealth', ext: 'png', size: 507 };
+      state.items.push(partialPng, partialWebp, plainPartial);
+      state.itemMap.set(partialPng.id, partialPng);
+      state.itemMap.set(partialWebp.id, partialWebp);
+      state.itemMap.set(plainPartial.id, plainPartial);
+
+      const publicPartial = {
+        format: 'NovelAI',
+        positive: '',
+        negative: '',
+        characters: [],
+        params: { Model: 'NovelAI Diffusion V5 0ADF9AB7', 'Model family': 'NAI V5 Full' },
+        loras: [],
+        workflow: null,
+        model: 'NovelAI Diffusion V5 0ADF9AB7',
+        modelFamily: 'NAI V5 Full',
+        partial: true
+      };
+      window.eagleMV.readMetadata = async () => ({ metadata: publicPartial });
+      state.selected = new Set([partialPng.id]);
+      inspectCalls = 0;
+      await loadGenerationMetadata(partialPng);
+      assert(inspectCalls === 1, 'partial PNG should inspect stealth once, saw ' + inspectCalls);
+      const positiveText = panel.querySelector('[data-metadata-copy="positive"]')?.closest('.metadata-block')?.querySelector('.metadata-text')?.textContent || '';
+      const negativeText = panel.querySelector('[data-metadata-copy="negative"]')?.closest('.metadata-block')?.querySelector('.metadata-text')?.textContent || '';
+      assert(positiveText === 'stealth garden, sunrise', 'partial PNG stealth positive mismatch: ' + positiveText);
+      assert(negativeText === 'bad anatomy', 'partial PNG stealth negative mismatch: ' + negativeText);
+      assert(JSON.stringify(paramRows().slice(0, 2)) === JSON.stringify([
+        ['Model', 'NovelAI Diffusion V5 0ADF9AB7'],
+        ['Model family', 'NAI V5 Full']
+      ]), 'partial PNG retained model rows mismatch: ' + JSON.stringify(paramRows()));
+
+      // Revisit uses cache without re-decoding AND retains public model even if public model changes (cache holds raw stealth only).
+      window.eagleMV.readMetadata = async () => ({
+        metadata: {
+          ...publicPartial,
+          params: { Model: 'NovelAI Diffusion V4.5 B5A2A797', 'Model family': 'NAI V4.5 Curated' },
+          model: 'NovelAI Diffusion V4.5 B5A2A797',
+          modelFamily: 'NAI V4.5 Curated'
+        }
+      });
+      await loadGenerationMetadata(partialPng);
+      assert(inspectCalls === 1, 'cached revisit should not call inspectImage again, saw ' + inspectCalls);
+      assert(JSON.stringify(paramRows().slice(0, 2)) === JSON.stringify([
+        ['Model', 'NovelAI Diffusion V4.5 B5A2A797'],
+        ['Model family', 'NAI V4.5 Curated']
+      ]), 'cached stealth must merge current public model cleanly: ' + JSON.stringify(paramRows()));
+
+      // WebP with public partial model + stealth alpha payload also yields stealth prompts + model.
+      window.eagleMV.readMetadata = async () => ({ metadata: publicPartial });
+      state.selected = new Set([partialWebp.id]);
+      await loadGenerationMetadata(partialWebp);
+      const webpPos = panel.querySelector('[data-metadata-copy="positive"]')?.closest('.metadata-block')?.querySelector('.metadata-text')?.textContent || '';
+      assert(webpPos === 'stealth castle', 'partial WebP stealth positive mismatch: ' + webpPos);
+      assert(JSON.stringify(paramRows().slice(0, 2)) === JSON.stringify([
+        ['Model', 'NovelAI Diffusion V5 0ADF9AB7'],
+        ['Model family', 'NAI V5 Full']
+      ]), 'partial WebP model rows mismatch: ' + JSON.stringify(paramRows()));
+
+      // Plain image with partial public model and NO stealth payload falls back to public model on both first load and cached revisit.
+      state.selected = new Set([plainPartial.id]);
+      inspectCalls = 0;
+      await loadGenerationMetadata(plainPartial);
+      assert(inspectCalls === 1, 'plain partial should inspect once');
+      assert(JSON.stringify(paramRows()) === JSON.stringify([
+        ['Model', 'NovelAI Diffusion V5 0ADF9AB7'],
+        ['Model family', 'NAI V5 Full']
+      ]), 'plain partial first load should fall back to public model: ' + JSON.stringify(paramRows()));
+      await loadGenerationMetadata(plainPartial);
+      assert(inspectCalls === 1, 'plain partial revisit should use cached null');
+      assert(JSON.stringify(paramRows()) === JSON.stringify([
+        ['Model', 'NovelAI Diffusion V5 0ADF9AB7'],
+        ['Model family', 'NAI V5 Full']
+      ]), 'plain partial cached load should fall back to public model: ' + JSON.stringify(paramRows()));
+    } finally {
+      window.EagleMVStealthMetadata.inspectImage = inspectOrig;
+    }
+
     // Narrow 240px inspector layout at 100% and 150% zoom with an 80-char unbroken model name.
     document.querySelector('#noSelection').classList.add('hidden');
     document.querySelector('#inspectorContent').classList.remove('hidden');
@@ -366,6 +490,7 @@ app.on('will-quit', () => fs.rmSync(profile, { recursive: true, force: true }));
       paramsOrdering: true,
       strictUiContract: true,
       stealthLoadedInPanel: true,
+      partialStealthFallback: true,
       narrow240Layout: true,
       zoom150Layout: true,
       clearedOnSwitch: true

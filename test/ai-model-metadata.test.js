@@ -361,6 +361,7 @@ test('Slice 5: extractNovelAIModel follows Source -> Comment.source -> model_nam
 
   assert.equal(extractNovelAIModel({ source: 'Cleaned', commentData: {}, software: 'NovelAI' }), 'Cleaned');
   assert.equal(extractNovelAIModel({ source: '', commentData: {}, software: 'NovelAI' }), 'NovelAI');
+  assert.equal(extractNovelAIModel({ source: 'Original scan', commentData: {}, software: 'NovelAI Diffusion V5 0ADF9AB7' }), 'NovelAI Diffusion V5 0ADF9AB7');
   assert.equal(extractNovelAIModel(), 'NovelAI');
 });
 

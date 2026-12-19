@@ -110,6 +110,51 @@ test('metadata index falls back to alpha-embedded prompt metadata', async t => {
   assert.deepEqual(result.data.map(item => item.id), ['stealth']);
 });
 
+test('Bug 1: metadata index falls back to stealth prompts when public metadata is partial (model-only)', async t => {
+  const items = [
+    { id: 'both', name: '001', ext: 'png', size: 10, tags: [], folders: [], modificationTime: 1 },
+    { id: 'partial-only', name: '002', ext: 'webp', size: 10, tags: [], folders: [], modificationTime: 1 }
+  ];
+  const metadataById = new Map([
+    ['both', {
+      format: 'NovelAI',
+      positive: '',
+      negative: '',
+      characters: [],
+      params: { Model: 'NovelAI Diffusion V5 0ADF9AB7', 'Model family': 'NAI V5 Full' },
+      model: 'NovelAI Diffusion V5 0ADF9AB7',
+      modelFamily: 'NAI V5 Full',
+      partial: true
+    }],
+    ['partial-only', {
+      format: 'NovelAI',
+      positive: '',
+      negative: '',
+      characters: [],
+      params: { Model: 'NovelAI Diffusion V5 0ADF9AB7', 'Model family': 'NAI V5 Full' },
+      model: 'NovelAI Diffusion V5 0ADF9AB7',
+      modelFamily: 'NAI V5 Full',
+      partial: true
+    }]
+  ]);
+  const stealthById = new Map([
+    ['both', { format: 'NovelAI', positive: 'artist:stealth-alpha, moonlit spire', characters: [{ positive: 'char:aurora' }] }],
+    ['partial-only', null]
+  ]);
+  const { index } = await makeIndex(t, items, metadataById, stealthById);
+
+  const built = await index.search('artist:stealth-alpha', { limit: 10 });
+  assert.deepEqual(built.data.map(item => item.id), ['both']);
+  const charMatch = await index.search('char:aurora', { limit: 10 });
+  assert.deepEqual(charMatch.data.map(item => item.id), ['both']);
+  assert.equal((await index.search('0adf9ab7', { limit: 10 })).total, 0, 'model names remain unindexed');
+
+  stealthById.set('both', { format: 'NovelAI', positive: 'refreshed stealth galaxy' });
+  await index.refreshItem({ ...items[0], size: 20, modificationTime: 2 });
+  const refreshed = await index.search('stealth galaxy', { limit: 10 });
+  assert.deepEqual(refreshed.data.map(item => item.id), ['both']);
+});
+
 test('E-01: metadata edits reuse indexed prompt text, skip non-images and read few files at a time', async t => {
   const items = [
     { id: 'img', name: 'cat', ext: 'png', size: 10, tags: [], folders: [], modificationTime: 1 },

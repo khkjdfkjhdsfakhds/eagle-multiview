@@ -730,3 +730,85 @@ test('Review Fix Slice 4: JPEG ExtendedXMP assembly and non-0xE1 APPx metadata s
   ]);
   assert.equal(readMetadataBuffer(binaryWithSteps, 'jpg', { scanBuffer: Buffer.alloc(0) }), null);
 });
+
+test('Bug 5: non-NovelAI photoshop:Source (e.g. "Original scan") does not overwrite explicit NovelAI CreatorTool/Software model', () => {
+  const webp = webpFromChunks([
+    {
+      fourcc: 'XMP ',
+      data: Buffer.from(`<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+        <rdf:Description>
+          <photoshop:Source>Original scan</photoshop:Source>
+          <xmp:CreatorTool>NovelAI Diffusion V5 0ADF9AB7</xmp:CreatorTool>
+          <dc:description><rdf:Alt><rdf:li xml:lang="x-default">1girl, lantern</rdf:li></rdf:Alt></dc:description>
+          <photoshop:Instructions>lowres</photoshop:Instructions>
+        </rdf:Description>
+      </rdf:RDF></x:xmpmeta>`, 'utf8')
+    }
+  ]);
+  const parsed = readMetadataBuffer(webp, 'webp');
+  assert.equal(parsed?.format, 'NovelAI');
+  assert.equal(parsed.positive, '1girl, lantern');
+  assert.equal(parsed.negative, 'lowres');
+  assert.equal(parsed.model, 'NovelAI Diffusion V5 0ADF9AB7');
+  assert.equal(parsed.modelFamily, 'NAI V5 Full');
+
+  // Direct parseNovelAI / extractNovelAIModel with non-NovelAI Source also prefers explicit Software model
+  const { parseNovelAI } = require('../src/novelai-metadata');
+  const direct = parseNovelAI('1girl', { steps: 28, seed: 1 }, 'NovelAI Diffusion V5 0ADF9AB7', 'Original scan');
+  assert.equal(direct?.model, 'NovelAI Diffusion V5 0ADF9AB7');
+  assert.equal(direct?.modelFamily, 'NAI V5 Full');
+});
+
+test('Bug 6: oversized XMP field list (150k <rdf:li> tags) does not throw RangeError or abort EXIF parsing', () => {
+  const giantList = '<rdf:li>tag</rdf:li>'.repeat(150000);
+  const giantXmp = `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description><dc:subject><rdf:Bag>${giantList}</rdf:Bag></dc:subject></rdf:Description></rdf:RDF></x:xmpmeta>`;
+  const naiBundle = JSON.stringify({
+    Software: 'NovelAI',
+    Source: 'NovelAI Diffusion V5 0ADF9AB7',
+    Description: 'survived xmp flood',
+    Comment: JSON.stringify({ uc: 'blurry', steps: 28, seed: 42 })
+  });
+  const exifBytes = buildTiffFromTags({
+    exifIfd: [{ tag: 0x9286, type: 7, bytes: Buffer.concat([Buffer.from('ASCII\0\0\0', 'ascii'), Buffer.from(naiBundle, 'utf8')]) }]
+  });
+
+  const webp = webpFromChunks([
+    { fourcc: 'XMP ', data: Buffer.from(giantXmp, 'utf8') },
+    { fourcc: 'EXIF', data: exifBytes }
+  ]);
+  const parsedWebp = readMetadataBuffer(webp, 'webp');
+  assert.equal(parsedWebp?.format, 'NovelAI');
+  assert.equal(parsedWebp.positive, 'survived xmp flood');
+  assert.equal(parsedWebp.negative, 'blurry');
+  assert.equal(parsedWebp.model, 'NovelAI Diffusion V5 0ADF9AB7');
+  assert.equal(parsedWebp.modelFamily, 'NAI V5 Full');
+
+  // Same resilience when JPEG carries oversized XMP in ExtendedXMP (standard APP1 max is 64KB) + EXIF
+  const jpeg = Buffer.concat([
+    Buffer.from([0xff, 0xd8]),
+    ...jpegExtendedXmpSegments(giantXmp, { chunkSize: 32000 }),
+    jpegSegment(0xe1, Buffer.concat([Buffer.from('Exif\0\0', 'ascii'), exifBytes])),
+    Buffer.from([0xff, 0xd9])
+  ]);
+  const parsedJpeg = readMetadataBuffer(jpeg, 'jpg');
+  assert.equal(parsedJpeg?.format, 'NovelAI');
+  assert.equal(parsedJpeg.positive, 'survived xmp flood');
+  assert.equal(parsedJpeg.model, 'NovelAI Diffusion V5 0ADF9AB7');
+});
+
+test('Bug 1 reader seam: PNG with public Source-only returns partial=true while complete PNG stays non-partial', () => {
+  const partialPng = readMetadataBuffer(pngWithText([
+    { key: 'Source', value: 'NovelAI Diffusion V5 0ADF9AB7' }
+  ]), 'png');
+  assert.equal(partialPng?.format, 'NovelAI');
+  assert.equal(partialPng.model, 'NovelAI Diffusion V5 0ADF9AB7');
+  assert.equal(partialPng.modelFamily, 'NAI V5 Full');
+  assert.equal(partialPng.partial, true);
+
+  const completePng = readMetadataBuffer(pngWithText([
+    { key: 'Software', value: 'NovelAI' },
+    { key: 'Source', value: 'NovelAI Diffusion V5 0ADF9AB7' },
+    { key: 'Description', value: '1girl, meadow' }
+  ]), 'png');
+  assert.equal(Boolean(completePng?.partial), false);
+});

@@ -339,6 +339,12 @@
     return String(value).trim();
   }
 
+  function isNovelAISourceValue(value) {
+    const text = String(value ?? '').trim();
+    if (!text) return false;
+    return isExplicitNovelAIModelName(text) || /\bnovelai\b|\bstable diffusion xl\b|diffusionmodelmetaname\.naiv|\bnai-diffusion-/i.test(text);
+  }
+
   /**
    * Extract a NovelAI model identifier by priority:
    * Source -> Comment.source -> Comment.model_name+model_hash -> Comment.model -> v4_prompt -> Software -> placeholder/NovelAI.
@@ -346,7 +352,8 @@
   function extractNovelAIModel(options = {}) {
     const { source, commentData, software } = options && typeof options === 'object' ? options : {};
     const src = String(source ?? '').trim();
-    if (!isNaiPlaceholderModel(src)) return truncateModelName(src);
+    const recognizedSrc = isNovelAISourceValue(src);
+    if (!isNaiPlaceholderModel(src) && recognizedSrc) return truncateModelName(src);
 
     const obj = parseJsonObject(commentData);
     if (obj) {
@@ -365,14 +372,16 @@
       const commentModel = readObjString(obj, 'model');
       if (!isNaiPlaceholderModel(commentModel)) return truncateModelName(commentModel);
 
-      if (Object.prototype.hasOwnProperty.call(obj, 'v4_prompt') && !src) return 'NovelAI V4+';
+      if (Object.prototype.hasOwnProperty.call(obj, 'v4_prompt') && (!src || (!recognizedSrc && !isNaiPlaceholderModel(src)))) {
+        return 'NovelAI V4+';
+      }
     }
 
     const sw = String(software ?? '').trim();
     if ((/diffusion/i.test(sw) && /novelai/i.test(sw)) || isExplicitNovelAIModelName(sw)) {
       return truncateModelName(sw);
     }
-    return src || 'NovelAI';
+    return (recognizedSrc || isNaiPlaceholderModel(src) ? src : '') || 'NovelAI';
   }
 
   function findEnclosingBraceStart(text, fromIndex, minIndex) {

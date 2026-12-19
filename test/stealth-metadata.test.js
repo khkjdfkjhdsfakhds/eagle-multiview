@@ -163,7 +163,8 @@ test('Review Fix Slice 2: parseNovelAI recognizes explicit non-placeholder Novel
       loras: [],
       workflow: null,
       model: expectedModel,
-      modelFamily: expectedFamily
+      modelFamily: expectedFamily,
+      partial: true
     });
   }
 
@@ -247,4 +248,22 @@ test('Slice 2: parseA1111 handles A1111 paths, Civitai resources, SwarmUI JSON, 
   assert.equal(browserResult.model, 'flux1-dev');
   assert.equal(browserResult.modelFamily, 'FLUX');
   assert.deepEqual(Object.keys(browserResult.params).slice(0, 2), ['Model', 'Model family']);
+});
+
+test('Bug 1: model-only NovelAI metadata sets partial=true while complete stealth payloads stay non-partial', () => {
+  const { parseNovelAI, parseStealthText } = require('../src/novelai-metadata');
+
+  const modelOnly = parseNovelAI(undefined, undefined, '', 'NovelAI Diffusion V5 0ADF9AB7');
+  assert.equal(modelOnly?.partial, true);
+  assert.equal(modelOnly.model, 'NovelAI Diffusion V5 0ADF9AB7');
+  assert.equal(modelOnly.modelFamily, 'NAI V5 Full');
+
+  const stealthNoSource = parseStealthText(JSON.stringify({
+    Software: 'NovelAI',
+    Description: '1girl, starlight',
+    Comment: JSON.stringify({ uc: 'lowres', steps: 28, seed: 42 })
+  }));
+  assert.equal(stealthNoSource?.format, 'NovelAI');
+  assert.equal(Boolean(stealthNoSource.partial), false);
+  assert.equal(stealthNoSource.positive, '1girl, starlight');
 });

@@ -22,6 +22,7 @@ test('Metadata Viewer displays Model and Model family first, parses stealth mode
   assert.equal(result.paramsOrdering, true);
   assert.equal(result.strictUiContract, true);
   assert.equal(result.stealthLoadedInPanel, true);
+  assert.equal(result.partialStealthFallback, true);
   assert.equal(result.narrow240Layout, true);
   assert.equal(result.zoom150Layout, true);
   assert.equal(result.clearedOnSwitch, true);
