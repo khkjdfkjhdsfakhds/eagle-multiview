@@ -55,11 +55,11 @@ function request(port, options, body = null) {
 
 // Minimal RFC 6455 client: enough to complete the handshake, read unmasked
 // server frames, and send a masked close.
-function connectWebSocket(port, cookie) {
+function connectWebSocket(port, cookie, { host = '127.0.0.1', headers = {} } = {}) {
   return new Promise((resolve, reject) => {
     const wsKey = crypto.randomBytes(16).toString('base64');
     const req = http.request({
-      host: '127.0.0.1',
+      host,
       port,
       path: '/events',
       headers: {
@@ -67,7 +67,8 @@ function connectWebSocket(port, cookie) {
         Upgrade: 'websocket',
         'Sec-WebSocket-Version': '13',
         'Sec-WebSocket-Key': wsKey,
-        ...(cookie ? { Cookie: cookie } : {})
+        ...(cookie ? { Cookie: cookie } : {}),
+        ...headers
       }
     });
     req.on('upgrade', (res, socket, head) => {
@@ -856,4 +857,51 @@ test('W-10: exports resume single files, size zips exactly and keep a started to
   Date.now = () => realNow() + 5 * 60 * 1000;
   assert.equal((await request(port, { path: started, headers: { Range: 'bytes=0-1' } })).status, 206);
   assert.equal((await request(port, { path: unused })).status, 410, 'an unstarted export still expires');
+});
+
+test('dual-stack start(port) serves both IPv4 and IPv6 clients with bracketed Host and Origin', async t => {
+  assert.equal(isAllowedHost('[240e:b8f:9235:6102:d2:eb7f:2ab7:8870]:41600'), true);
+  assert.equal(isAllowedHost('[240E:B8F::1]:41600'), true);
+  const srcDir = makeFixtureDir();
+  const calls = [];
+  const server = createWebServer({
+    srcDir,
+    invoke: async method => { calls.push(method); return { ok: true }; },
+    resolveMediaPath: async () => null,
+    accessKey: ACCESS_KEY,
+    loginFailureDelayMs: 0
+  });
+  const bound = await server.start(0);
+  t.after(async () => { await server.stop(); fs.rmSync(srcDir, { recursive: true, force: true }); });
+  const { port } = bound;
+
+  const v4Health = await request(port, { path: '/health/session' });
+  assert.equal(v4Health.status, 401);
+
+  if (bound.family === 'IPv6') {
+    const v6Host = `[::1]:${port}`;
+    const v6Origin = `http://${v6Host}`;
+    assert.equal((await request(port, { host: '::1', path: '/health/session', headers: { Host: v6Host } })).status, 401);
+    const login = await request(port, {
+      host: '::1',
+      path: '/login',
+      method: 'POST',
+      headers: { Host: v6Host, Origin: v6Origin, 'Content-Type': 'application/json' }
+    }, JSON.stringify({ key: ACCESS_KEY }));
+    assert.equal(login.status, 200);
+    const cookie = String(login.headers['set-cookie'][0]).split(';')[0];
+    const rpc = await request(port, {
+      host: '::1',
+      path: '/rpc',
+      method: 'POST',
+      headers: { Host: v6Host, Origin: v6Origin, Cookie: cookie, 'Content-Type': 'application/json' }
+    }, JSON.stringify({ method: 'tags:get', args: [] }));
+    assert.equal(rpc.status, 200);
+    assert.deepEqual(calls, ['tags:get']);
+
+    const ws = await connectWebSocket(port, cookie, { host: '::1', headers: { Host: v6Host, Origin: v6Origin } });
+    const hello = JSON.parse(await ws.nextMessage());
+    ws.close();
+    assert.equal(hello.channel, 'web:hello');
+  }
 });

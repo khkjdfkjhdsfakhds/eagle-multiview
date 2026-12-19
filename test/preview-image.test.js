@@ -71,7 +71,7 @@ test('renderer routes PSD/TIFF/HEIC and camera RAW previews through the preview 
 test('main resolves preview media with a thumbnail fallback', () => {
   const start = mainSource.indexOf("if (kind === 'preview')");
   assert.ok(start >= 0);
-  const branch = mainSource.slice(start, start + 700);
+  const branch = mainSource.slice(start, start + 1100);
   assert.ok(branch.includes('findPreviewImagePath(path.dirname(filePath), path.basename(filePath))'));
   assert.ok(branch.includes("resolveMediaURL('thumb', id)"));
 });

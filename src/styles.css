@@ -3020,7 +3020,7 @@ body.web-client .content-pane .heading-path-row .breadcrumb button { max-width: 
   padding: 5px 8px; border: 1px solid rgba(255, 255, 255, .12); border-radius: 6px;
   background: rgba(0, 0, 0, .28); color: #e8ecf3; font-size: 12px; letter-spacing: .06em;
 }
-.web-access-addresses { display: grid; gap: 6px; }
+.web-access-addresses { display: grid; gap: 6px; min-width: 0; }
 .web-access-address {
   display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0;
   padding: 7px 10px; border: 1px solid rgba(111, 159, 226, .24); border-radius: 7px;
@@ -3223,6 +3223,7 @@ body.web-client .content-pane .heading-path-row .breadcrumb button { max-width: 
    selection flashes inside the grid and the folder tree. */
 :where(.touch-ui) .item-grid, :where(.touch-ui) .item-grid img, :where(.touch-ui) .folder-tree { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 body.touch-long-press .context-menu { pointer-events: none; }
+.touch-drag-armed { outline: 2px solid var(--accent-text); outline-offset: 2px; filter: brightness(1.15); }
 /* Touch drag (src/touch-drag.js): the picture under the finger, and on phones
    a tab showing where the folder drawer opens. */
 .touch-drag-ghost {
@@ -3440,7 +3441,7 @@ html:where(.touch-ui) { -webkit-tap-highlight-color: transparent; }
 }
 
 /* Web access QR panels */
-.web-access-address-group { display: grid; grid-template-columns: 1fr auto; gap: 6px; align-items: center; }
+.web-access-address-group { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: center; min-width: 0; }
 .web-access-address-group .web-access-qr-toggle {
   min-height: 28px; padding: 0 10px; border: 1px solid rgba(111, 159, 226, .28); border-radius: 7px;
   background: rgba(111, 159, 226, .08); color: var(--accent-text-soft); font-size: 11px; cursor: pointer;

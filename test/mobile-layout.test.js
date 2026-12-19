@@ -88,7 +88,7 @@ test('a compact selection shows the bottom strip and a single way to clear', () 
 
 test('touch reaches folder actions and the arrows are big enough to hit', () => {
   // One long-press implementation, shared by the grid and the folder tree.
-  assert.ok(renderer.includes('function bindTouchLongPress(element, { selector, ignore, onLongPress }) {'));
+  assert.ok(renderer.includes('function bindTouchLongPress(element, { selector, ignore, onLongPress,'));
   assert.ok(renderer.includes('const TOUCH_LONG_PRESS_MS = 480;'));
   assert.ok(renderer.includes('const TOUCH_LONG_PRESS_SLOP = 12;'));
   assert.ok(renderer.includes("bindTouchLongPress(query('#itemGrid'), {"), 'the grid uses it');
@@ -166,13 +166,13 @@ test('touch can reach the workspace menu and 全选', () => {
   assert.ok(renderer.includes("    ignore: '.item-card, .folder-card, button, input, select, textarea, a, [data-tag-action]',"),
     'cards keep their own long-press');
   assert.ok(renderer.includes('      openWorkspaceMenu(point);'));
-  assert.ok(renderer.includes('function bindTouchLongPress(element, { selector, ignore, onLongPress })'));
+  assert.ok(renderer.includes('function bindTouchLongPress(element, { selector, ignore, onLongPress,'));
   // The grid is nearly wall-to-wall cards at phone width, so the heading is
   // the reliable entry point; both carry the same press.
   assert.ok(renderer.includes('bindTouchLongPress(heading, workspaceLongPress);'));
   assert.ok(renderer.includes('bindTouchLongPress(scroller, workspaceLongPress);'));
-  // The synthetic click ending the press must not dismiss the menu it opened.
-  assert.ok(renderer.includes("document.addEventListener('click', event => {\n    // The synthetic click that ends a touch long-press must not dismiss the"));
+  // Dismissal is on the next press, so ending this press cannot close the menu it opened.
+  assert.ok(renderer.includes("document.addEventListener('pointerdown', event => {\n    // These open or toggle a menu with their own click."));
   // The browser's own long-press menu must not double up.
   const contextHandler = renderer.slice(renderer.indexOf("scroller.addEventListener('contextmenu'"), renderer.indexOf('bindTouchLongPress(scroller, {'));
   assert.ok(contextHandler.includes('if (touchLongPressActive || Date.now() < suppressTouchClickUntil) return;'));

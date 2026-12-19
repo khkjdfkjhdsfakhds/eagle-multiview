@@ -80,7 +80,11 @@ async function run() {
     const star = siblingPane.querySelector('#modalRating [data-preview-rating="4"]');
     star.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     await wait(500);
-    const previewRating = { pane0: starOf(window.state.panes[0]), pane1: starOf(window.state.panes[1]) };
+    const previewRating = {
+      pane0: starOf(window.state.panes[0]),
+      pane1: starOf(window.state.panes[1]),
+      pane0Item3: window.state.panes[0].items.find(i => i.id === 'item-3')?.star || 0
+    };
     siblingPane.querySelector('#closePreview').dispatchEvent(new MouseEvent('click', { bubbles: true }));
     await wait(120);
     const afterPreviewClose = read();

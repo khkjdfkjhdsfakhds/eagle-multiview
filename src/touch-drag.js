@@ -120,8 +120,11 @@
       onTick(current.point, current.over);
     }
 
+    const clearArmedLook = () => press?.armed?.card.classList.remove('touch-drag-armed');
+
     function start(point) {
       const { card } = press.armed;
+      clearArmedLook();
       const transfer = createTransfer();
       const event = dragEvent('dragstart', point, transfer);
       card.dispatchEvent(event);
@@ -156,6 +159,7 @@
 
     function release() {
       if (!press) return;
+      clearArmedLook();
       const { target } = press;
       target.removeEventListener('touchmove', handleMove);
       target.removeEventListener('touchend', handleEnd);
@@ -176,6 +180,7 @@
         return;
       }
       if (event.cancelable) event.preventDefault();
+      if (press.armed.locked) return;
       const point = pressPoint(event);
       if (!point) return;
       if (session) {
@@ -217,9 +222,16 @@
           press.target.addEventListener('touchcancel', handleCancel);
         }, { capture: true, passive: true });
       },
-      // The long-press fired: the same finger may now drag this card.
+      // The card is picked up: the same finger may now drag it.
       arm(card, point) {
-        if (press?.target.isConnected && card.contains(press.target)) press.armed = { card, point };
+        if (!press?.target.isConnected || !card.contains(press.target)) return;
+        press.armed = { card, point, locked: false };
+        card.classList.add('touch-drag-armed');
+      },
+      // The menu opened: this finger can no longer start a drag.
+      lock() {
+        clearArmedLook();
+        if (press?.armed) press.armed.locked = true;
       },
       get active() { return Boolean(session); }
     };

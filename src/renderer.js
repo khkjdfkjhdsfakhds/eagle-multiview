@@ -518,6 +518,15 @@ function broadcastPaneAction(actionFn) {
   }
 }
 
+function syncSiblingPreviewOpen(id) {
+  broadcastPaneAction(pane => {
+    if (pane.previewId) return;
+    const siblingFirst = firstSelectedInViewOrder();
+    const targetId = siblingFirst ? siblingFirst.id : (itemById(id) ? id : null);
+    if (targetId) openPreview(targetId);
+  });
+}
+
 function paneTitleForView(view) {
   if (view?.kind === 'folder') return findFolder(state.library?.folders, view.id)?.name || '文件夹';
   if (view?.kind === 'smart') return view.name || findFolder(state.library?.smartFolders, view.id)?.name || '智能文件夹';
@@ -642,6 +651,9 @@ function setTouchLongPressActive(active) {
 let lastTouchGridTapAt = 0;
 const TOUCH_LONG_PRESS_MS = 480;
 const TOUCH_LONG_PRESS_SLOP = 12;
+// A card is picked up long before its menu, so a drag never waits for the menu.
+const TOUCH_CARD_ARM_MS = 300;
+const TOUCH_CARD_MENU_MS = 700;
 
 // Android WebView turns a touch long-press on a draggable card into a native
 // drag session that never reports its end; the next one leaves Blink stuck in
@@ -715,10 +727,15 @@ const touchDrag = window.EagleMVTouchDrag.create({
 // suppression of the synthetic click and native contextmenu that follow.
 // Returns { cancel } so a caller can abandon the press (a second finger, a
 // gesture taking over).
-function bindTouchLongPress(element, { selector, ignore, onLongPress }) {
+// `onArm` runs at `armMs`, before the menu, for presses that can turn into a drag.
+function bindTouchLongPress(element, { selector, ignore, onLongPress, holdMs = TOUCH_LONG_PRESS_MS, armMs = 0, onArm = null }) {
   let press = null;
+  let menuShown = false;
   const cancel = () => {
-    if (press) clearTimeout(press.timer);
+    if (press) {
+      clearTimeout(press.timer);
+      clearTimeout(press.armTimer);
+    }
     press = null;
   };
   element.addEventListener('pointerdown', event => {
@@ -728,16 +745,24 @@ function bindTouchLongPress(element, { selector, ignore, onLongPress }) {
     if (!target) return;
     cancel();
     const point = { x: event.clientX, y: event.clientY };
+    menuShown = false;
     press = {
       startX: event.clientX,
       startY: event.clientY,
+      armTimer: onArm ? setTimeout(() => {
+        if (!target.isConnected) return;
+        // From here the browser's own long-press belongs to us too.
+        setTouchLongPressActive(true);
+        onArm(target, point);
+      }, armMs) : 0,
       timer: setTimeout(() => {
         press = null;
         // A virtual grid may have recycled the card meanwhile (a re-render).
         if (!target.isConnected) return;
         setTouchLongPressActive(true);
+        menuShown = true;
         onLongPress(target, point);
-      }, TOUCH_LONG_PRESS_MS)
+      }, holdMs)
     };
   });
   element.addEventListener('pointermove', event => {
@@ -747,6 +772,8 @@ function bindTouchLongPress(element, { selector, ignore, onLongPress }) {
     cancel();
     if (!touchLongPressActive) return;
     setTouchLongPressActive(false);
+    // Picked up but lifted before the menu: a slow tap, so its click stands.
+    if (!menuShown) return;
     // Swallow only the synthetic click that follows this lift-off; a window
     // measured from the press instead would eat the user's next real tap.
     suppressTouchClickUntil = Date.now() + 400;
@@ -1441,6 +1468,7 @@ function renderPaneLayout(layout = 'single', { refresh = true, splitRatios = nul
     ++pane.previewToken;
     ++pane.refreshToken;
   }
+  cancelAllActiveSwipes();
   state.panes = plan.panes;
   state.activePaneId = plan.activePaneId || state.panes[0]?.id;
   layoutRoot.dataset.layout = layout;
@@ -1727,7 +1755,7 @@ const imageExtensions = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'svg', 'av
 function isImageItem(item) { return imageExtensions.has(String(item?.ext || '').toLowerCase()); }
 // Originals Chromium cannot decode whose preview rides Eagle's generated
 // .info image (eaglemv://preview): design formats plus camera RAW.
-const previewStandInExtensions = new Set(['psd', 'tif', 'tiff', 'heic', 'heif', 'cr2', 'cr3', 'nef', 'arw', 'dng', 'orf', 'raf', 'rw2']);
+const previewStandInExtensions = new Set(['psd', 'tif', 'tiff', 'heic', 'heif', 'hif', 'cr2', 'cr3', 'nef', 'arw', 'dng', 'orf', 'raf', 'rw2']);
 function itemFormat(item) { return String(item?.ext || '').trim().toUpperCase(); }
 
 function compareItemsForView(a, b) {
@@ -1943,7 +1971,52 @@ function acceptEagleItemOrder(folderId, folder, result) {
 }
 
 function sortedItems() {
-  return [...state.items].sort(compareItemsForView);
+  const pane = activePane();
+  if (!pane) return [...state.items].sort(compareItemsForView);
+  const items = pane.items || [];
+  const viewKey = pane.currentView?.kind === 'folder' ? `folder:${pane.currentView.id}` : (pane.currentView?.kind || '');
+  const localPinScope = pane.currentView?.kind === 'folder' ? state.localPins?.[pane.currentView.id] : null;
+  const orderEntry = pane.sort === 'manual' ? manualOrder(pane.currentView, 'items') : null;
+  const folders = pane.currentView?.kind === 'folder' ? state.library?.folders : null;
+  const cache = pane._sortedCache;
+  if (
+    cache &&
+    cache.items === items &&
+    cache.length === items.length &&
+    cache.viewKey === viewKey &&
+    cache.sort === pane.sort &&
+    cache.sortDir === pane.sortDir &&
+    cache.randomSeed === pane.randomSeed &&
+    cache.localPins === state.localPins &&
+    cache.localPinScope === localPinScope &&
+    cache.localOrders === state.localOrders &&
+    cache.orderEntry === orderEntry &&
+    cache.manualOrdersReady === state.manualOrdersReady &&
+    cache.folders === folders
+  ) {
+    return cache.result;
+  }
+  const result = [...items].sort(compareItemsForView);
+  const entry = {
+    items,
+    length: items.length,
+    viewKey,
+    sort: pane.sort,
+    sortDir: pane.sortDir,
+    randomSeed: pane.randomSeed,
+    localPins: state.localPins,
+    localPinScope,
+    localOrders: state.localOrders,
+    orderEntry,
+    manualOrdersReady: state.manualOrdersReady,
+    folders,
+    result
+  };
+  pane._sortedCache = entry;
+  queueMicrotask(() => {
+    if (pane._sortedCache === entry) pane._sortedCache = null;
+  });
+  return result;
 }
 
 function firstSelectedInViewOrder() {
@@ -6112,6 +6185,7 @@ function updateURLActions() {
 // otherwise be invisible once the drawer closes. This strip keeps what is
 // selected — and the way out of it — one thumb-reach from the grid.
 function renderSelectionBar() {
+  if (renderingBackgroundPane()) return;
   const bar = $('#selectionBar');
   if (!bar) return;
   const count = state.selected.size;
@@ -7566,8 +7640,8 @@ function previewImageSource(item) {
     return { kind: 'original', url: mediaURL('original', item.id) };
   }
   // Chromium cannot decode these originals (PSD/TIFF/HEIC and camera RAW);
-  // Eagle's generated preview image in the .info folder stands in at full
-  // resolution, with the thumbnail as fallback.
+  // the host supplies a stand-in: a full-size conversion for HEIC, otherwise
+  // Eagle's generated image in the .info folder, with the thumbnail as fallback.
   if (previewStandInExtensions.has(ext)) return { kind: 'preview', url: mediaURL('preview', item.id) };
   return null;
 }
@@ -7580,10 +7654,10 @@ function previewImageURL(item) {
 // the original's size, and the original replaces it once decoded (a large
 // PNG takes a few hundred ms). Animated and EXIF-rotated images go straight
 // to the original, as in Eagle; GIF, SVG and the stand-in previews keep their
-// own path.
+// own path, except HEIC, whose full-size image takes a moment to convert.
 function previewOpensOnThumbnail(item) {
   const ext = String(item?.ext || '').toLowerCase();
-  if (!['jpg', 'jpeg', 'png', 'webp', 'avif', 'bmp'].includes(ext)) return false;
+  if (!['jpg', 'jpeg', 'png', 'webp', 'avif', 'bmp', 'heic', 'heif', 'hif'].includes(ext)) return false;
   if (item.animated || (item.orientation && Number(item.orientation) !== 1)) return false;
   return Number(item.width) > 0 && Number(item.height) > 0;
 }
@@ -7638,12 +7712,21 @@ function mediaMarkup(item) {
 // image immediately instead of flashing an empty frame while it downloads.
 // The Image objects stay referenced so the decoded bitmap survives long
 // enough to be reused; the ring is small because these are full-size files.
-const PREFETCH_RING = 6;
+const PREFETCH_RING = 8;
 const PREFETCH_MAX_BYTES = 48 * 1024 * 1024;
 const previewPrefetch = new Map();
 
 function prefetchPreviewImage(item) {
-  if (!item || previewPrefetch.has(item.id)) return;
+  if (!item) return;
+  const existing = previewPrefetch.get(item.id);
+  if (existing) {
+    if (existing.failed) previewPrefetch.delete(item.id);
+    else {
+      previewPrefetch.delete(item.id);
+      previewPrefetch.set(item.id, existing);
+      return;
+    }
+  }
   // Metered or explicitly data-saving connections should not pay for images
   // the user may never swipe to.
   if (navigator.connection?.saveData) return;
@@ -7655,8 +7738,14 @@ function prefetchPreviewImage(item) {
   if (source.kind === 'original' && Number(item.size) > PREFETCH_MAX_BYTES) return;
   const image = new Image();
   image.decoding = 'async';
+  const entry = { image, decoded: false, failed: false };
+  image.addEventListener('error', () => {
+    entry.failed = true;
+    if (previewPrefetch.get(item.id) === entry) previewPrefetch.delete(item.id);
+  });
   image.src = source.url;
-  previewPrefetch.set(item.id, image);
+  image.decode().then(() => { entry.decoded = true; }, () => {});
+  previewPrefetch.set(item.id, entry);
   while (previewPrefetch.size > PREFETCH_RING) {
     previewPrefetch.delete(previewPrefetch.keys().next().value);
   }
@@ -7688,9 +7777,11 @@ function renderPreviewZoom() {
   const pending = pendingOriginalBox(image, actual);
   image.style.width = pending ? `${pending.width}px` : 'auto';
   image.style.height = pending ? `${pending.height}px` : 'auto';
-  image.style.transform = (zoom.x === 0 && zoom.y === 0 && zoom.scale === 1)
-    ? ''
-    : `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})`;
+  if (!paneSwipeOwnership.has(state.activePaneId)) {
+    image.style.transform = (zoom.x === 0 && zoom.y === 0 && zoom.scale === 1)
+      ? ''
+      : `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})`;
+  }
   image.style.cursor = zoom.dragging ? 'grabbing' : 'grab';
 }
 
@@ -8116,7 +8207,7 @@ function followPreviewInGrid(id, ownsResult) {
       }
     }
     updateCardSelectionStyles();
-    renderInspector();
+    if (!renderingBackgroundPane()) renderInspector();
   }
   requestAnimationFrame(() => {
     if (!ownsResult()) return;
@@ -8152,6 +8243,7 @@ async function openPreview(id, { forceReload = false } = {}) {
   }
   setPreviewZoom('fit');
   state.textSession = null;
+  $('#previewModal').classList.remove('image-gesture');
   $('#modalMedia').innerHTML = '<div class="unsupported-preview"><p>正在读取 TXT…</p></div>';
   try {
     const result = await window.eagleMV.readText({ id, libraryPath });
@@ -8270,6 +8362,15 @@ async function saveTextPreview(force = false, { session = state.textSession, aut
 function closePreview({ commitSelection = true, skipDiscard = false, syncBroadcast = true } = {}) {
   if (!skipDiscard && state.textSession?.dirty && !confirmDiscardChanges()) return false;
   stopSlideshow();
+  if (syncBroadcast && !skipDiscard && syncPanesEnabled && state.panes && state.panes.length > 1) {
+    const currentActiveId = state.activePaneId;
+    for (const pane of state.panes) {
+      if (pane.id === currentActiveId || !pane.previewId) continue;
+      const blocked = withActivePane(pane.id, () => Boolean(state.textSession?.dirty && !confirmDiscardChanges()));
+      if (blocked) return false;
+    }
+  }
+  abortActiveSwipeForPane(state.activePaneId);
   persistTextDraft(state.textSession);
   clearTimeout(state.textSession?.autoSaveTimer);
   clearTimeout(state.textSession?.statusTimer);
@@ -8280,6 +8381,7 @@ function closePreview({ commitSelection = true, skipDiscard = false, syncBroadca
   state.previewId = null;
   state.textSession = null;
   $('#previewModal').classList.add('hidden');
+  $('#previewModal').classList.remove('image-gesture');
   $('#modalMedia').innerHTML = '';
   renderSelectionBar();
   if (finalId && itemById(finalId)) {
@@ -8313,6 +8415,20 @@ async function openWithDefault(id) {
   } catch (error) {
     toast(`无法打开：${error.message}`, 4000);
   }
+}
+
+function previewNeighbour(delta) {
+  const items = sortedItems();
+  const index = items.findIndex(item => item.id === state.previewId);
+  return index >= 0 ? items[index + delta] || null : null;
+}
+
+function previewCanStep(delta) {
+  return Boolean(previewNeighbour(delta) || (delta > 0 && state.hasMore));
+}
+
+function previewCanStepVertically(key) {
+  return Boolean(previewDirectionalItemId(key) || (key === 'ArrowDown' && state.hasMore));
 }
 
 async function movePreview(delta, { fromSlideshow = false } = {}) {
@@ -13304,6 +13420,66 @@ function bindGridTouchGestures(paneId, scroller, cancelLongPress) {
   scroller.addEventListener('touchcancel', settle);
 }
 
+let swipeLayoutGeneration = 0;
+let swipeSessionSeq = 0;
+const paneSwipeOwnership = new Map();
+let swipeTurning = false;
+
+function clearSwipeOwnerVisuals(owner) {
+  if (!owner) return;
+  const cleanLayer = layer => {
+    if (!layer) return;
+    layer.peek?.remove();
+    layer.peek = null;
+    layer.peekDelta = 0;
+    if (layer.image?.isConnected) {
+      layer.image.style.transform = '';
+      layer.image.style.transition = '';
+    }
+  };
+  cleanLayer(owner);
+  for (const sibling of owner.siblings || []) cleanLayer(sibling);
+  for (const [id, session] of [...paneSwipeOwnership.entries()]) {
+    if (session === owner || session?.id === owner.id) paneSwipeOwnership.delete(id);
+  }
+}
+
+function cancelAllActiveSwipes() {
+  ++swipeLayoutGeneration;
+  swipeTurning = false;
+  const seen = new Set();
+  for (const session of paneSwipeOwnership.values()) {
+    if (!session || seen.has(session)) continue;
+    seen.add(session);
+    session.aborted = true;
+    for (const anim of [...(session.animations || [])]) anim.cancel();
+    session.animations?.clear();
+    clearSwipeOwnerVisuals(session);
+  }
+  paneSwipeOwnership.clear();
+}
+
+function abortActiveSwipeForPane(targetPaneId) {
+  const owner = paneSwipeOwnership.get(targetPaneId);
+  if (!owner) return;
+  owner.aborted = true;
+  for (const anim of [...(owner.animations || [])]) anim.cancel();
+  owner.animations?.clear();
+  clearSwipeOwnerVisuals(owner);
+}
+
+function settleActiveSwipeForPane(targetPaneId) {
+  const owner = paneSwipeOwnership.get(targetPaneId);
+  if (!owner) return;
+  owner.aborted = true;
+  for (const anim of [...(owner.animations || [])]) anim.cancel();
+  owner.animations?.clear();
+  if (owner.mode === 'turn' && !owner.committed && typeof owner.commitSync === 'function') {
+    owner.commitSync();
+  }
+  clearSwipeOwnerVisuals(owner);
+}
+
 function bindPaneEvents(paneId) {
   const root = paneRoot(paneId);
   if (!root || root.dataset.bound === 'true') return;
@@ -13542,9 +13718,7 @@ function bindPaneEvents(paneId) {
       if (touch) {
         if (state.selected.size === 1 && state.selected.has(id)) {
           openPreview(id);
-          broadcastPaneAction(() => {
-            if (itemById(id)) openPreview(id);
-          });
+          syncSiblingPreviewOpen(id);
         } else {
           selectItem(id);
         }
@@ -13568,10 +13742,17 @@ function bindPaneEvents(paneId) {
   // a touch long-press are suppressed via the shared timestamp.
   const { cancel: cancelLongPress } = bindTouchLongPress(query('#itemGrid'), {
     selector: '.item-card, .folder-card',
+    armMs: TOUCH_CARD_ARM_MS,
+    holdMs: TOUCH_CARD_MENU_MS,
+    onArm: (card, point) => {
+      navigator.vibrate?.(10);
+      touchDrag.arm(card, point);
+    },
     onLongPress: (card, point) => {
+      if (touchDrag.active) return;
+      touchDrag.lock();
       if (!activatePane(paneId)) return;
       triggerTouchLongPress(card, paneId, point);
-      touchDrag.arm(card, point);
     }
   });
   touchDrag.track(query('#itemGrid'));
@@ -13588,9 +13769,7 @@ function bindPaneEvents(paneId) {
     const card = event.target.closest('.item-card');
     if (card) {
       openPreview(card.dataset.id);
-      broadcastPaneAction(() => {
-        if (itemById(card.dataset.id)) openPreview(card.dataset.id);
-      });
+      syncSiblingPreviewOpen(card.dataset.id);
     }
   });
   query('#itemGrid').addEventListener('contextmenu', event => {
@@ -13956,66 +14135,163 @@ function bindPaneEvents(paneId) {
     let swipeSession = null;
     let swipeClickSuppressUntil = 0;
     // Photo-album paging: while a finger drags the fitted image sideways, the
-    // neighbour it would turn to rides in from that edge. Letting go far
-    // enough, or with a quick flick, slides both into place; otherwise both
-    // slide back. With nothing to turn to that way the drag rubber-bands.
-    // Taps and arrow keys still cut straight to the next item.
-    let swipeTurning = false;
-    const swipeNeighbour = delta => withActivePane(paneId, () => {
-      const items = sortedItems();
-      const index = items.findIndex(item => item.id === state.previewId);
-      return index >= 0 ? items[index + delta] || null : null;
-    });
-    const startSwipeSession = (event, image) => {
-      const media = paneQuery(paneId, '#modalMedia');
-      const neighbours = { 1: swipeNeighbour(1), [-1]: swipeNeighbour(-1) };
-      if (image) image.style.transition = 'none';
+    // neighbour it would turn to rides in from that edge. With preview sync on,
+    // sibling panes in fit image preview ride alongside in lockstep. Letting go
+    // far enough, or with a quick flick, slides them into place together;
+    // otherwise they slide back. With nothing to turn to that way the drag
+    // rubber-bands. Taps and arrow keys still cut straight to the next item.
+    const createSwipeLayer = (targetPaneId, explicitImage = null) => {
+      const modal = paneQuery(targetPaneId, '#previewModal');
+      if (!modal || modal.classList.contains('hidden')) return null;
+      const media = paneQuery(targetPaneId, '#modalMedia');
+      const mediaBox = (media || modal).getBoundingClientRect();
+      const style = media ? getComputedStyle(media) : null;
+      const padding = style ? style.padding : '0px';
+      const roomWidth = style
+        ? mediaBox.width - parseFloat(style.paddingLeft || 0) - parseFloat(style.paddingRight || 0)
+        : mediaBox.width;
+      const roomHeight = style
+        ? mediaBox.height - parseFloat(style.paddingTop || 0) - parseFloat(style.paddingBottom || 0)
+        : mediaBox.height;
+      const { neighbours, hasMore } = withActivePane(targetPaneId, () => {
+        const items = sortedItems();
+        const index = items.findIndex(item => item.id === state.previewId);
+        return {
+          neighbours: {
+            1: index >= 0 ? items[index + 1] || null : null,
+            [-1]: index >= 0 ? items[index - 1] || null : null
+          },
+          hasMore: Boolean(state.hasMore)
+        };
+      });
+      const image = explicitImage ?? paneQuery(targetPaneId, '#modalMedia img.preview-image');
+      const hasLocalTurn = {
+        1: Boolean(neighbours[1]),
+        [-1]: Boolean(neighbours[-1])
+      };
       return {
-        pointerId: event.pointerId,
-        startX: event.clientX,
-        startY: event.clientY,
+        paneId: targetPaneId,
+        modal,
         image,
-        width: (media || previewModal).getBoundingClientRect().width || window.innerWidth,
-        padding: media ? getComputedStyle(media).padding : '0px',
+        width: mediaBox.width || window.innerWidth,
+        roomWidth: Math.max(0, roomWidth),
+        roomHeight: Math.max(0, roomHeight),
+        padding,
         neighbours,
-        canTurn: { 1: Boolean(neighbours[1]) || withActivePane(paneId, () => state.hasMore), [-1]: Boolean(neighbours[-1]) },
-        samples: [{ t: event.timeStamp, x: event.clientX }],
+        hasLocalTurn,
+        canTurn: {
+          1: hasLocalTurn[1] || hasMore,
+          [-1]: hasLocalTurn[-1]
+        },
         offset: 0,
         peek: null,
         peekDelta: 0
       };
     };
-    const removeSwipePeek = session => {
-      session.peek?.remove();
-      session.peek = null;
-      session.peekDelta = 0;
+    const createSwipeSiblings = () => (
+      syncPanesEnabled && state.panes && state.panes.length > 1
+        ? state.panes
+          .filter(other => other.id !== paneId && other.previewId && other.previewZoom?.mode === 'fit')
+          .map(other => {
+            settleActiveSwipeForPane(other.id);
+            const modal = paneQuery(other.id, '#previewModal');
+            if (!modal || modal.classList.contains('hidden') || !modal.classList.contains('image-gesture')) return null;
+            return createSwipeLayer(other.id);
+          })
+          .filter(Boolean)
+        : []
+    );
+    const registerSwipeOwnership = session => {
+      if (!session || session.aborted || session.layoutGen !== swipeLayoutGeneration) return;
+      paneSwipeOwnership.set(session.paneId, session);
+      for (const sibling of session.siblings) {
+        paneSwipeOwnership.set(sibling.paneId, session);
+      }
     };
-    const showSwipePeek = (session, delta) => {
-      if (session.peekDelta === delta) return;
-      removeSwipePeek(session);
-      const item = delta ? session.neighbours[delta] : null;
-      if (!item) return;
+    const startSwipeSession = (event, image) => {
+      const primary = createSwipeLayer(paneId, image);
+      if (!primary) return null;
+      return {
+        ...primary,
+        id: ++swipeSessionSeq,
+        layoutGen: swipeLayoutGeneration,
+        aborted: false,
+        animations: new Set(),
+        mode: 'drag',
+        committed: false,
+        commitSync: null,
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        dragged: false,
+        samples: [{ t: event.timeStamp, x: event.clientX }],
+        siblings: []
+      };
+    };
+    const removeSwipePeek = layer => {
+      layer.peek?.remove();
+      layer.peek = null;
+      layer.peekDelta = 0;
+    };
+    const showSwipePeek = (layer, delta) => {
+      if (layer.peekDelta === delta) return;
+      removeSwipePeek(layer);
+      const item = delta ? layer.neighbours[delta] : null;
+      if (!item || !layer.modal?.isConnected) return;
       const peek = document.createElement('div');
       peek.className = 'preview-swipe-peek';
       peek.setAttribute('aria-hidden', 'true');
-      peek.style.padding = session.padding;
+      peek.style.padding = layer.padding;
       const image = document.createElement('img');
       image.className = 'preview-image';
       image.alt = '';
       image.draggable = false;
-      image.src = previewImageURL(item) || mediaURL('thumb', item.id);
+      const url = previewImageURL(item);
+      const prefetched = previewPrefetch.get(item.id);
+      const ready = Boolean(prefetched && !prefetched.failed && (prefetched.decoded || (prefetched.image.complete && prefetched.image.naturalWidth > 0)));
+      if (url && previewOpensOnThumbnail(item) && !ready) {
+        image.src = mediaURL('thumb', item.id);
+        const itemWidth = Number(item.width);
+        const itemHeight = Number(item.height);
+        if (itemWidth > 0 && itemHeight > 0 && layer.roomWidth > 0 && layer.roomHeight > 0) {
+          const scale = Math.min(1, layer.roomWidth / itemWidth, layer.roomHeight / itemHeight);
+          image.style.width = `${itemWidth * scale}px`;
+          image.style.height = `${itemHeight * scale}px`;
+        }
+        const decoded = new Image();
+        decoded.decoding = 'async';
+        decoded.src = url;
+        const swap = () => {
+          if (!image.isConnected || layer.peek !== peek) return;
+          image.src = url;
+          image.style.width = 'auto';
+          image.style.height = 'auto';
+        };
+        decoded.decode().then(swap, swap);
+      } else {
+        image.src = url || mediaURL('thumb', item.id);
+      }
       peek.append(image);
-      previewModal.append(peek);
-      session.peek = peek;
-      session.peekDelta = delta;
+      layer.modal.append(peek);
+      layer.peek = peek;
+      layer.peekDelta = delta;
     };
-    const swipeSlot = (session, delta) => delta * (session.width + PREVIEW_SWIPE_GAP);
-    const paintSwipe = (session, dx) => {
+    const swipeSlot = (layer, delta) => delta * (layer.width + PREVIEW_SWIPE_GAP);
+    const paintSwipeLayer = (layer, dx) => {
       const delta = dx < 0 ? 1 : dx > 0 ? -1 : 0;
-      session.offset = delta && !session.canTurn[delta] ? dx * .35 : dx;
-      showSwipePeek(session, session.canTurn[delta] ? delta : 0);
-      if (session.image) session.image.style.transform = `translateX(${session.offset}px)`;
-      if (session.peek) session.peek.style.transform = `translateX(${session.offset + swipeSlot(session, session.peekDelta)}px)`;
+      layer.offset = delta && !layer.hasLocalTurn[delta] ? dx * .35 : dx;
+      showSwipePeek(layer, layer.hasLocalTurn[delta] ? delta : 0);
+      if (layer.image) layer.image.style.transform = `translateX(${layer.offset}px)`;
+      if (layer.peek) layer.peek.style.transform = `translateX(${layer.offset + swipeSlot(layer, layer.peekDelta)}px)`;
+    };
+    const paintSwipe = (session, dx) => {
+      paintSwipeLayer(session, dx);
+      for (const sibling of session.siblings) {
+        const siblingDx = session.width > 0 && Math.abs(sibling.width - session.width) > 2
+          ? Math.round((dx / session.width) * sibling.width)
+          : dx;
+        paintSwipeLayer(sibling, siblingDx);
+      }
     };
     const swipeVelocity = (session, event) => {
       const recent = session.samples.find(sample => event.timeStamp - sample.t <= 100) || session.samples.at(-1);
@@ -14024,74 +14300,226 @@ function bindPaneEvents(paneId) {
     };
     const swipeDuration = (session, distance, velocity = 0) => {
       if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return 0;
-      let duration = distance / session.width * 360;
-      if (Math.abs(velocity) > .1) duration = Math.min(duration, distance / Math.abs(velocity) * 1.6);
-      return Math.round(Math.max(140, Math.min(320, duration)));
+      let duration = distance / session.width * 260;
+      if (Math.abs(velocity) > .1) duration = Math.min(duration, distance / Math.abs(velocity) * 1.4);
+      return Math.round(Math.max(120, Math.min(240, duration)));
     };
-    const slideSwipeLayer = (element, from, to, duration) => {
+    const slideSwipeLayer = (element, from, to, duration, session = null) => {
       if (!element) return Promise.resolve();
       element.style.transform = `translateX(${to}px)`;
       if (!duration || from === to) return Promise.resolve();
       const animation = element.animate([{ transform: `translateX(${from}px)` }, { transform: `translateX(${to}px)` }],
         { duration, easing: 'cubic-bezier(.2, .8, .2, 1)' });
+      session?.animations?.add(animation);
+      let timer = 0;
       // A page that stops painting (backgrounded app, hidden view) freezes the
       // animation clock; never let that strand the turn half-way.
       return Promise.race([
         animation.finished.catch(() => {}),
-        new Promise(resolve => setTimeout(resolve, duration + 120))
-      ]).then(() => animation.cancel());
+        new Promise(resolve => { timer = setTimeout(resolve, duration + 120); })
+      ]).finally(() => {
+        clearTimeout(timer);
+        session?.animations?.delete(animation);
+        animation.cancel();
+      });
     };
-    const releaseSwipeImage = image => {
+    const releaseSwipeImage = (image, layerPaneId, sessionId) => {
       if (!image?.isConnected) return;
+      const owner = paneSwipeOwnership.get(layerPaneId);
+      if (owner && owner.id !== sessionId) return;
+      if (swipeSession && (swipeSession.image === image || swipeSession.siblings.some(sib => sib.image === image))) return;
       image.style.transform = '';
       image.style.transition = '';
     };
-    const slideSwipeBack = async (session, from = session.offset) => {
-      const duration = swipeDuration(session, Math.abs(from));
-      const peekFrom = from + swipeSlot(session, session.peekDelta);
-      await Promise.all([
-        slideSwipeLayer(session.image, from, 0, duration),
-        slideSwipeLayer(session.peek, peekFrom, swipeSlot(session, session.peekDelta), duration)
-      ]);
+    const releaseSwipeOwnership = session => {
+      if (paneSwipeOwnership.get(session.paneId)?.id === session.id) paneSwipeOwnership.delete(session.paneId);
+      for (const sibling of session.siblings) {
+        if (paneSwipeOwnership.get(sibling.paneId)?.id === session.id) paneSwipeOwnership.delete(sibling.paneId);
+      }
+    };
+    const cleanupSwipeSession = session => {
+      if (!session) return;
       removeSwipePeek(session);
-      releaseSwipeImage(session.image);
+      releaseSwipeImage(session.image, session.paneId, session.id);
+      for (const sibling of session.siblings) {
+        removeSwipePeek(sibling);
+        releaseSwipeImage(sibling.image, sibling.paneId, session.id);
+      }
+      releaseSwipeOwnership(session);
+    };
+    const slideSwipeLayerBack = (layer, duration, from = layer.offset, session = null) => {
+      const peekFrom = from + swipeSlot(layer, layer.peekDelta);
+      return [
+        slideSwipeLayer(layer.image, from, 0, duration, session),
+        slideSwipeLayer(layer.peek, peekFrom, swipeSlot(layer, layer.peekDelta), duration, session)
+      ];
+    };
+    const slideSwipeBack = async (session, from = session.offset) => {
+      if (!session || session.aborted || session.layoutGen !== swipeLayoutGeneration) return;
+      session.mode = 'back';
+      registerSwipeOwnership(session);
+      try {
+        const duration = swipeDuration(session, Math.abs(from));
+        const animations = [...slideSwipeLayerBack(session, duration, from, session)];
+        for (const sibling of session.siblings) {
+          animations.push(...slideSwipeLayerBack(sibling, duration, sibling.offset, session));
+        }
+        await Promise.all(animations);
+        if (session.aborted || session.layoutGen !== swipeLayoutGeneration) return;
+      } finally {
+        if (!session.aborted) {
+          cleanupSwipeSession(session);
+        } else {
+          removeSwipePeek(session);
+          for (const sibling of session.siblings) removeSwipePeek(sibling);
+          releaseSwipeOwnership(session);
+        }
+      }
     };
     const turnPreviewBySwipe = async (session, delta, velocity) => {
-      swipeTurning = true;
+      if (!session || session.aborted || session.layoutGen !== swipeLayoutGeneration) return;
+      const startToken = paneById(paneId)?.previewToken;
+      registerSwipeOwnership(session);
       const target = -swipeSlot(session, delta);
-      const duration = swipeDuration(session, Math.abs(target - session.offset), velocity);
+      const attachCommitSync = () => {
+        session.commitSync = () => {
+          if (session.committed) return Promise.resolve(false);
+          session.committed = true;
+          const beforeId = paneById(paneId)?.previewId;
+          activatePane(paneId);
+          const moving = withActivePane(paneId, () => movePreview(delta));
+          if (paneById(paneId)?.previewId !== beforeId) {
+            withActivePane(paneId, () => {
+              broadcastPaneAction(other => {
+                if (other.previewId && other.previewZoom?.mode === 'fit') movePreview(delta);
+              });
+            });
+          }
+          return moving;
+        };
+      };
+      const needsPagination = layer => delta > 0 && !layer.neighbours[1] && layer.canTurn[1];
+      const layersNeedingPagination = [session, ...session.siblings].filter(needsPagination);
       try {
-        await Promise.all([
-          slideSwipeLayer(session.image, session.offset, target, duration),
-          slideSwipeLayer(session.peek, session.offset + swipeSlot(session, session.peekDelta), 0, duration)
-        ]);
-        const moving = withActivePane(paneId, () => movePreview(delta));
-        broadcastPaneAction(pane => {
-          if (pane.previewId) movePreview(delta);
-        });
+        if (layersNeedingPagination.length) {
+          session.mode = 'paginate';
+          const pageResults = await Promise.all(layersNeedingPagination.map(async layer => {
+            let threw = false;
+            try {
+              await refresh({ reset: false, preserveScroll: true, paneId: layer.paneId });
+            } catch {
+              threw = true;
+            }
+            return { layer, threw };
+          }));
+          if (session.aborted || session.layoutGen !== swipeLayoutGeneration || paneById(paneId)?.previewToken !== startToken) return;
+          let activeFailed = false;
+          let siblingFailed = false;
+          for (const { layer, threw } of pageResults) {
+            const targetPane = paneById(layer.paneId);
+            const nextItem = targetPane ? withActivePane(layer.paneId, () => previewNeighbour(delta)) : null;
+            const stillHasMore = Boolean(targetPane?.hasMore);
+            const failed = threw || !targetPane || Boolean(targetPane.errorMessage) || (!nextItem && stillHasMore);
+            if (layer === session) {
+              if (!nextItem) activeFailed = true;
+            } else if (failed) {
+              siblingFailed = true;
+            }
+            layer.neighbours[delta] = nextItem;
+            layer.hasLocalTurn[delta] = Boolean(nextItem);
+            layer.canTurn[delta] = Boolean(nextItem);
+          }
+          if (activeFailed) {
+            await slideSwipeBack(session);
+            return;
+          }
+          if (siblingFailed) {
+            toast('另一栏加载下一页失败，已保持同步位置');
+            await slideSwipeBack(session);
+            return;
+          }
+        }
+        if (session.aborted || session.layoutGen !== swipeLayoutGeneration || paneById(paneId)?.previewToken !== startToken) return;
+        if (!session.neighbours[delta]) {
+          await slideSwipeBack(session);
+          return;
+        }
+        if (!session.peek) showSwipePeek(session, delta);
+        attachCommitSync();
+        session.mode = 'turn';
+        const duration = swipeDuration(session, Math.abs(target - session.offset), velocity);
+        const animations = [
+          slideSwipeLayer(session.image, session.offset, target, duration, session),
+          slideSwipeLayer(session.peek, session.offset + swipeSlot(session, session.peekDelta), 0, duration, session)
+        ];
+        for (const sibling of session.siblings) {
+          const sibFrom = sibling.offset;
+          if (sibling.neighbours[delta]) {
+            if (!sibling.peek) showSwipePeek(sibling, delta);
+            const sibTarget = -swipeSlot(sibling, delta);
+            sibling.offset = sibTarget;
+            animations.push(
+              slideSwipeLayer(sibling.image, sibFrom, sibTarget, duration, session),
+              slideSwipeLayer(sibling.peek, sibFrom + swipeSlot(sibling, sibling.peekDelta), 0, duration, session)
+            );
+          } else {
+            sibling.offset = 0;
+            animations.push(...slideSwipeLayerBack(sibling, duration, sibFrom, session));
+          }
+        }
+        await Promise.all(animations);
+        if (session.aborted || session.layoutGen !== swipeLayoutGeneration || paneById(paneId)?.previewToken !== startToken) return;
+        const moving = session.commitSync();
         if (!await moving) {
+          if (session.aborted || session.layoutGen !== swipeLayoutGeneration) return;
           session.peekDelta = session.peek ? delta : 0;
           await slideSwipeBack(session, target);
           return;
         }
+        if (session.aborted || session.layoutGen !== swipeLayoutGeneration) return;
+        const postCommitToken = paneById(paneId)?.previewToken;
         // Keep the peek over the new image until that has painted, so the
         // hand-over is seamless rather than a blank frame.
-        const incoming = paneQuery(paneId, '#modalMedia img');
-        if (session.peek && incoming && !incoming.complete) {
-          await Promise.race([incoming.decode().catch(() => {}), new Promise(resolve => setTimeout(resolve, 400))]);
+        const pendingDecodes = [];
+        const collectIncoming = (layer, targetPaneId) => {
+          if (!layer.peek) return;
+          const incoming = paneQuery(targetPaneId, '#modalMedia img');
+          if (incoming && !incoming.complete) pendingDecodes.push(incoming.decode().catch(() => {}));
+        };
+        collectIncoming(session, paneId);
+        for (const sibling of session.siblings) {
+          if (sibling.neighbours[delta]) collectIncoming(sibling, sibling.paneId);
+        }
+        if (pendingDecodes.length) {
+          await Promise.race([Promise.all(pendingDecodes), new Promise(resolve => setTimeout(resolve, 200))]);
+          if (session.aborted || session.layoutGen !== swipeLayoutGeneration || paneById(paneId)?.previewToken !== postCommitToken) return;
         }
       } finally {
-        removeSwipePeek(session);
-        swipeTurning = false;
+        if (!session.aborted) {
+          cleanupSwipeSession(session);
+        } else {
+          removeSwipePeek(session);
+          for (const sibling of session.siblings) removeSwipePeek(sibling);
+          releaseSwipeOwnership(session);
+        }
       }
     };
-    const settleSwipe = event => {
+    const settleSwipe = (event, { canceled = false } = {}) => {
       const session = swipeSession;
       if (!session || event.pointerId !== session.pointerId) return;
       swipeSession = null;
+      if (session.aborted) return;
+      if (!session.dragged) {
+        cleanupSwipeSession(session);
+        return;
+      }
       const dx = event.clientX - session.startX;
       const dy = event.clientY - session.startY;
       if (Math.hypot(dx, dy) > 15) swipeClickSuppressUntil = Date.now() + 400;
+      if (canceled) {
+        slideSwipeBack(session);
+        return;
+      }
       const delta = dx < 0 ? 1 : -1;
       const velocity = swipeVelocity(session, event);
       const far = Math.abs(dx) > Math.max(70, session.width * .25);
@@ -14101,8 +14529,7 @@ function bindPaneEvents(paneId) {
         return;
       }
       if (dy > 90 && dy > Math.abs(dx) * 1.4) {
-        removeSwipePeek(session);
-        releaseSwipeImage(session.image);
+        cleanupSwipeSession(session);
         withActivePane(paneId, () => closePreview());
         return;
       }
@@ -14117,9 +14544,11 @@ function bindPaneEvents(paneId) {
       };
     };
     previewModal.addEventListener('pointerdown', event => {
+      settleActiveSwipeForPane(paneId);
+      if (swipeSession?.aborted) swipeSession = null;
       const image = paneQuery(paneId, '#modalMedia img.preview-image');
       if (!previewModal.classList.contains('image-gesture')) return;
-      if (event.target.closest('#slideshowControls, #modalRating')) return;
+      if (event.target.closest('#slideshowControls, #modalRating, .text-preview, textarea, input, select, button, a, video, audio')) return;
       const pane = paneById(paneId);
       if (!pane) return;
       if (isPreviewTouchPointer(event)) {
@@ -14129,9 +14558,9 @@ function bindPaneEvents(paneId) {
           if (!image) return;
           pane.previewZoom.dragging = false;
           if (swipeSession) {
-            removeSwipePeek(swipeSession);
-            releaseSwipeImage(swipeSession.image);
+            const activeSwipe = swipeSession;
             swipeSession = null;
+            cleanupSwipeSession(activeSwipe);
           }
           pinchBase = { ...pinchGeometry(), scale: pane.previewZoom.mode === 'fit' ? 1 : pane.previewZoom.scale };
           return;
@@ -14154,11 +14583,24 @@ function bindPaneEvents(paneId) {
     previewModal.addEventListener('pointermove', event => {
       const pane = paneById(paneId);
       if (!pane) return;
+      if (swipeSession?.aborted) swipeSession = null;
       if (swipeSession && event.pointerId === swipeSession.pointerId && previewPointers.size === 1 && pane.previewZoom.mode === 'fit') {
         previewPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
         swipeSession.samples.push({ t: event.timeStamp, x: event.clientX });
         if (swipeSession.samples.length > 8) swipeSession.samples.shift();
-        paintSwipe(swipeSession, event.clientX - swipeSession.startX);
+        const dx = event.clientX - swipeSession.startX;
+        const dy = event.clientY - swipeSession.startY;
+        if (!swipeSession.dragged) {
+          if (Math.hypot(dx, dy) <= PREVIEW_TAP_SLOP) return;
+          swipeSession.dragged = true;
+          swipeSession.siblings = createSwipeSiblings();
+          registerSwipeOwnership(swipeSession);
+          if (swipeSession.image) swipeSession.image.style.transition = 'none';
+          for (const sibling of swipeSession.siblings) {
+            if (sibling.image) sibling.image.style.transition = 'none';
+          }
+        }
+        paintSwipe(swipeSession, dx);
         return;
       }
       if (previewPointers.has(event.pointerId)) {
@@ -14182,8 +14624,8 @@ function bindPaneEvents(paneId) {
       pane.previewZoom.y = pane.previewZoom.originY + event.clientY - pane.previewZoom.startY;
       withActivePane(paneId, () => renderPreviewZoom());
     });
-    const releasePreviewPointer = event => {
-      settleSwipe(event);
+    const releasePreviewPointer = (event, canceled = false) => {
+      settleSwipe(event, { canceled });
       const pane = paneById(paneId);
       if (previewPointers.delete(event.pointerId) && previewPointers.size < 2) pinchBase = null;
       if (!pane?.previewZoom.dragging) return;
@@ -14191,14 +14633,15 @@ function bindPaneEvents(paneId) {
       event.currentTarget.releasePointerCapture?.(event.pointerId);
       withActivePane(paneId, () => renderPreviewZoom());
     };
-    previewModal.addEventListener('pointerup', releasePreviewPointer);
-    previewModal.addEventListener('pointercancel', releasePreviewPointer);
+    previewModal.addEventListener('pointerup', event => releasePreviewPointer(event, false));
+    previewModal.addEventListener('pointercancel', event => releasePreviewPointer(event, true));
     // E-reader style paging: a quick, still tap on the left or right third of
     // the preview steps to the previous or next item; the middle third does
     // nothing. Drags, swipes, pinches, taps on media controls or the TXT editor,
     // and any tap while the image is zoomed keep their own meaning.
     let tapSession = null;
     previewModal.addEventListener('pointerdown', event => {
+      settleActiveSwipeForPane(paneId);
       const pane = paneById(paneId);
       tapSession = null;
       if (!pane || !event.isPrimary || event.button !== 0) return;
@@ -14220,10 +14663,15 @@ function bindPaneEvents(paneId) {
       if (event.timeStamp - session.time > PREVIEW_TAP_MAX_MS) return;
       const delta = previewTapZoneDelta(previewModal.getBoundingClientRect(), event.clientX);
       if (!delta) return;
+      settleActiveSwipeForPane(paneId);
       activatePane(paneId);
-      withActivePane(paneId, () => movePreview(delta));
-      broadcastPaneAction(other => {
-        if (other.previewId) movePreview(delta);
+      const moving = withActivePane(paneId, () => movePreview(delta));
+      moving.then(moved => {
+        if (moved) {
+          withActivePane(paneId, () => broadcastPaneAction(other => {
+            if (other.previewId && other.previewZoom?.mode === 'fit') movePreview(delta);
+          }));
+        }
       });
     });
   }
@@ -14273,7 +14721,10 @@ function bindEvents() {
   $('#selectionBarClear').addEventListener('click', clearSelection);
   $('#selectionBarPreview').addEventListener('click', () => {
     const id = [...state.selected][0];
-    if (id) openPreview(id);
+    if (id) {
+      openPreview(id);
+      syncSiblingPreviewOpen(id);
+    }
   });
   $('#selectionBarDetails').addEventListener('click', () => {
     state.openDrawer = 'inspector';
@@ -14690,14 +15141,12 @@ function bindEvents() {
     const row = event.target.closest('.has-submenu');
     if (row && !row.contains(event.relatedTarget)) row.classList.remove('submenu-open');
   }, true);
-  document.addEventListener('click', event => {
-    // The synthetic click that ends a touch long-press must not dismiss the
-    // menu that same long-press just opened. Cards were exempted by selector;
-    // the folder tree and the pane heading need the shared timestamp.
-    if (Date.now() < suppressTouchClickUntil) return;
-    // The inspector's 添加文件夹 opens the folder picker with this very click.
-    if (!clickWithin(event, '#contextMenu, .item-card, #newButton, .new-window-control, [data-add-folder]')) hideContextMenu();
-  });
+  // Any press outside the menu dismisses it, cards and scrolling included. On
+  // pointerdown, so the lift-off of the long-press that opened it cannot.
+  document.addEventListener('pointerdown', event => {
+    // These open or toggle a menu with their own click.
+    if (!clickWithin(event, '#contextMenu, #newButton, .new-window-control, [data-add-folder]')) hideContextMenu();
+  }, true);
   for (const selector of ['#itemName', '#itemURL']) {
     $(selector).addEventListener('input', markDirty);
     $(selector).addEventListener('blur', () => queueInspectorAutoSave({ immediate: true }));
@@ -14811,7 +15260,7 @@ function bindEvents() {
     });
   }
   $('#batchAnnotation').addEventListener('input', event => resizeTextarea(event.target));
-  $('#previewBox').addEventListener('click', () => { const id = [...state.selected][0]; if (id) openPreview(id); });
+  $('#previewBox').addEventListener('click', () => { const id = [...state.selected][0]; if (id) { openPreview(id); syncSiblingPreviewOpen(id); } });
   $('#closePreview').addEventListener('click', closePreview);
   $('#slideshowToggle').addEventListener('click', event => {
     event.stopPropagation();
@@ -15185,7 +15634,12 @@ function bindEvents() {
     // Space after clicking a toolbar button still opens or closes the preview.
     const keyboardControl = Boolean(event.target?.closest?.(KEYBOARD_ACTIVATED_CONTROLS) && event.target.matches?.(':focus-visible'));
     if (!editable && !keyboardControl && !previewOpen && !primaryKey && !event.shiftKey && !event.altKey && event.key === 'Enter' && state.selectedFolderCard) { event.preventDefault(); enterFolderFromGrid(state.selectedFolderCard); }
-    else if (!editable && !keyboardControl && !previewOpen && !primaryKey && !event.shiftKey && !event.altKey && event.key === 'Enter' && state.selected.size === 1) { event.preventDefault(); openPreview([...state.selected][0]); }
+    else if (!editable && !keyboardControl && !previewOpen && !primaryKey && !event.shiftKey && !event.altKey && event.key === 'Enter' && state.selected.size === 1) {
+      event.preventDefault();
+      const id = [...state.selected][0];
+      openPreview(id);
+      syncSiblingPreviewOpen(id);
+    }
     if (!editable && previewOpen && !primaryKey && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 's') {
       event.preventDefault();
       toggleSlideshow();
@@ -15213,10 +15667,7 @@ function bindEvents() {
       const first = firstSelectedInViewOrder();
       if (first) {
         openPreview(first.id);
-        broadcastPaneAction(() => {
-          const siblingFirst = firstSelectedInViewOrder();
-          if (siblingFirst) openPreview(siblingFirst.id);
-        });
+        syncSiblingPreviewOpen(first.id);
       }
     }
     if (!editable && primaryKey && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'o' && (state.previewId || state.selected.size === 1)) {
@@ -15268,15 +15719,23 @@ function bindEvents() {
     if (previewOpen && !editable && !primaryKey && !event.shiftKey && !event.altKey &&
         ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
       event.preventDefault();
+      const canStepHorizontal = event.key === 'ArrowLeft'
+        ? previewCanStep(-1)
+        : event.key === 'ArrowRight'
+          ? previewCanStep(1)
+          : false;
+      const canStepVertical = (event.key === 'ArrowUp' || event.key === 'ArrowDown')
+        ? previewCanStepVertically(event.key)
+        : false;
       if (event.key === 'ArrowLeft') {
         movePreview(-1);
-        broadcastPaneAction(pane => { if (pane.previewId) movePreview(-1); });
+        if (canStepHorizontal) broadcastPaneAction(pane => { if (pane.previewId) movePreview(-1); });
       } else if (event.key === 'ArrowRight') {
         movePreview(1);
-        broadcastPaneAction(pane => { if (pane.previewId) movePreview(1); });
+        if (canStepHorizontal) broadcastPaneAction(pane => { if (pane.previewId) movePreview(1); });
       } else {
         movePreviewVertically(event.key);
-        broadcastPaneAction(pane => { if (pane.previewId) movePreviewVertically(event.key); });
+        if (canStepVertical) broadcastPaneAction(pane => { if (pane.previewId) movePreviewVertically(event.key); });
       }
       return;
     }

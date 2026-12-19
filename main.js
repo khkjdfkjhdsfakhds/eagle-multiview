@@ -48,10 +48,11 @@ const { MetadataSearchIndex } = require('./lib/metadata-search-index');
 const { mimeForPath } = require('./lib/media-mime');
 const { clientLibrary, clientFolder } = require('./lib/client-library');
 const { findPreviewImagePath } = require('./lib/preview-image');
+const { isHeicPath, createHeicPreviewCache } = require('./lib/heic-preview');
 const { DuplicateIndex, findDuplicateImports, mapWithConcurrency, pairImportedIdsWithFolders } = require('./lib/duplicate-service');
 const { createErrorLog } = require('./lib/error-log');
 const { createWebServer, generateAccessKey } = require('./lib/web-server');
-const { qrToSVG } = require('./lib/qr-code');
+const { listHostWebAddresses } = require('./lib/web-addresses');
 const { createTrashScanService } = require('./lib/trash-scan-service');
 const { exportFiles } = require('./lib/export-service');
 const { resolveEagleWindowState } = require('./lib/window-location');
@@ -913,24 +914,6 @@ async function resolveMediaPathForWeb(kind, id) {
   }
 }
 
-function listWebAddresses(port) {
-  const results = [];
-  for (const [name, entries] of Object.entries(os.networkInterfaces())) {
-    for (const info of entries || []) {
-      if (info.family !== 'IPv4' || info.internal || info.address.startsWith('169.254.')) continue;
-      // Tailscale hands out CGNAT range addresses (100.64.0.0/10).
-      const tailscale = /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(info.address);
-      const url = `http://${info.address}:${port}`;
-      let qrSVG = null;
-      try {
-        qrSVG = qrToSVG(url, { moduleSize: 4, quietZone: 3 });
-      } catch {}
-      results.push({ interface: name, address: info.address, url, tailscale, qrSVG });
-    }
-  }
-  return results.sort((a, b) => Number(a.tailscale) - Number(b.tailscale));
-}
-
 async function webAccessStatus() {
   const state = await loadWebAccessState();
   return {
@@ -940,7 +923,7 @@ async function webAccessStatus() {
     requireKey: state.requireKey !== false,
     running: Boolean(webServer?.listening),
     clientCount: webServer?.clientCount || 0,
-    addresses: listWebAddresses(state.port),
+    addresses: await listHostWebAddresses(state.port),
     error: lastWebServerError
   };
 }
@@ -968,10 +951,11 @@ async function applyWebAccess() {
     logError: (message, detail) => logFault('web', message, detail)
   });
   try {
-    await server.start(state.port);
+    const bound = await server.start(state.port);
     webServer = server;
     hub.startPolling();
-    getErrorLog().write({ level: 'info', source: 'web', message: `Web 访问已启动：0.0.0.0:${state.port}` });
+    const boundLabel = bound?.address === '::' ? `[::]:${state.port}` : `${bound?.address || '0.0.0.0'}:${state.port}`;
+    getErrorLog().write({ level: 'info', source: 'web', message: `Web 访问已启动：${boundLabel}` });
   } catch (error) {
     lastWebServerError = error?.message || 'Web 服务启动失败';
     await server.stop().catch(() => {});
@@ -1715,6 +1699,11 @@ function setupUpdateIPC() {
   });
 }
 
+let heicPreviewCache = null;
+function getHeicPreviewCache() {
+  return heicPreviewCache ||= createHeicPreviewCache({ directory: path.join(app.getPath('userData'), 'HEIC Previews') });
+}
+
 async function resolveMediaURL(kind, id) {
   if (!id) return null;
   if (kind === 'folder') {
@@ -1762,6 +1751,12 @@ async function resolveMediaURL(kind, id) {
     try {
       const { filePath } = await itemFilePath(id);
       if (filePath) {
+        // Eagle decodes HEIC itself and only stores a ~480 px thumbnail, which
+        // would otherwise be the "preview" of a 24 MP photo.
+        if (isHeicPath(filePath)) {
+          const converted = await getHeicPreviewCache().resolve(filePath);
+          if (converted) return pathToFileURL(converted).toString();
+        }
         const previewPath = await findPreviewImagePath(path.dirname(filePath), path.basename(filePath));
         if (previewPath) return pathToFileURL(previewPath).toString();
       }

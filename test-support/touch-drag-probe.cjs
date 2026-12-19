@@ -46,7 +46,9 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     assert(box, 'no element ' + selector);
     return box;
   };
-  const hold = async point => { await down(point); await wait(620); };
+  // Long enough to pick a card up, short of its menu.
+  const hold = async point => { await down(point); await wait(420); };
+  const holdForMenu = async point => { await down(point); await wait(850); };
   const ghost = () => js(`Boolean(document.querySelector('.touch-drag-ghost'))`);
   const menuOpen = () => js(`!document.querySelector('#contextMenu').classList.contains('hidden')`);
   const reset = () => js(`hideContextMenu(); clearSelection(); document.querySelectorAll('[data-manual-drop]').length`);
@@ -107,16 +109,53 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     return;
   }
 
-  // A hold without moving is still the long-press.
+  // Picked up at the first stage: lit, selected nothing, no menu yet.
   let point = await spot(card('a-0'));
   await hold(point);
+  assert(await js(`document.querySelector(${JSON.stringify(card('a-0'))}).classList.contains('touch-drag-armed')`), 'card not picked up');
+  assert(!(await menuOpen()), 'menu opened at the pick-up stage');
+  await up();
+  await wait(60);
+  assert(!(await js(`document.querySelector('.touch-drag-armed')`)), 'pick-up look left behind');
+  assert(!(await menuOpen()), 'a slow tap opened the menu');
+  await reset();
+
+  // A hold without moving is still the long-press, and then no longer drags.
+  await holdForMenu(point);
+  assert(await menuOpen(), 'long-press menu missing');
   // Android cancels the touch if the browser's own long-press lands on our menu.
   assert((await js(`getComputedStyle(document.querySelector('#contextMenu')).pointerEvents`)) === 'none', 'the menu takes touches while the finger is down');
+  await glide(point, { x: point.x + 120, y: point.y }, 4);
+  await wait(40);
+  assert(!(await ghost()), 'moving after the menu opened started a drag');
+  assert(await menuOpen(), 'moving after the menu opened closed it');
   await up();
   await wait(60);
   assert((await js(`getComputedStyle(document.querySelector('#contextMenu')).pointerEvents`)) !== 'none', 'the menu stays untouchable after the finger lifts');
-  assert(await menuOpen(), 'long-press menu missing');
-  assert(!(await ghost()), 'a hold alone started a drag');
+  // Running a row closes the menu, so this also shows lifting ran none.
+  assert(await menuOpen(), 'the menu did not stay after the finger lifted');
+  // A press inside the menu keeps it; a press anywhere else dismisses it.
+  await wait(450);
+  await down(await spot('#contextMenu .context-menu-row'));
+  await wait(40);
+  assert(await menuOpen(), 'a press inside the menu closed it');
+  await touchEvent('touchCancel', []);
+  await wait(60);
+  for (const [label, selector] of [['image card', card('a-3')], ['folder tree', treeRow('eagle-folder')], ['search box', '#searchInput']]) {
+    await js(`hideContextMenu(); clearSelection()`);
+    await holdForMenu(point);
+    await up();
+    await wait(450);
+    assert(await menuOpen(), 'menu did not open before tapping the ' + label);
+    await down(await spot(selector));
+    await wait(40);
+    assert(!(await menuOpen()), 'pressing the ' + label + ' left the menu open');
+    await up();
+    await wait(450);
+    await js(`document.activeElement?.blur(); navigate({ kind: 'folder', id: 'mv-folder' }, { skipDiscard: true })`);
+    await until(`document.querySelector(${JSON.stringify(card('a-0'))}) && !activePane().loading`, 'back in the folder');
+    point = await spot(card('a-0'));
+  }
   await reset();
 
   // No hold: the finger scrolls, nothing drags.

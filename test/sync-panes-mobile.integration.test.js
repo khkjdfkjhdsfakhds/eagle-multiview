@@ -48,16 +48,19 @@ test('sync panes only while previewing; grid selection and mutations stay pane-l
   assert.equal(result.gridRating.item4, 0, 'grid rating did not broadcast to the sibling selection');
   assert.equal(result.gridRating.item5, 2, 'grid rating applied to the active pane selection');
 
-  assert.equal(result.afterPreviewOpen.pane0.preview, 'item-2', 'sibling pane synced preview open');
-  assert.equal(result.afterPreviewOpen.pane1.preview, 'item-2', 'active pane opened preview');
-  assert.equal(result.afterPreviewNext.pane0.preview, 'item-3', 'sibling pane synced preview navigation');
+  // Sibling pane already has item-4 selected, so double-clicking item-2 in the
+  // active pane opens each pane's own selection in sync (matching touch/Space).
+  assert.equal(result.afterPreviewOpen.pane0.preview, 'item-4', 'sibling pane kept and opened its own selected item');
+  assert.equal(result.afterPreviewOpen.pane1.preview, 'item-2', 'active pane opened double-clicked preview');
+  assert.equal(result.afterPreviewNext.pane0.preview, 'item-5', 'sibling pane synced preview navigation');
   assert.equal(result.afterPreviewNext.pane1.preview, 'item-3', 'active pane advanced preview');
-  assert.deepEqual(result.afterPreviewNext.pane0.selected, ['item-3'], 'sibling selection follows while preview remains open');
+  assert.deepEqual(result.afterPreviewNext.pane0.selected, ['item-5'], 'sibling selection follows while preview remains open');
   assert.deepEqual(result.afterPreviewNext.pane1.selected, ['item-3'], 'active selection follows while preview remains open');
-  assert.equal(result.previewRating.pane0, 4, 'shared item state reflected the preview rating');
+  assert.equal(result.previewRating.pane0, 2, 'sibling preview kept its own item rating');
+  assert.equal(result.previewRating.pane0Item3, 4, 'shared item state reflected the preview rating');
   assert.equal(result.previewRating.pane1, 4, 'active preview applied the rating');
   assert.equal(result.afterPreviewClose.pane0.preview, null, 'sibling pane synced preview close');
   assert.equal(result.afterPreviewClose.pane1.preview, null, 'active pane closed preview');
-  assert.deepEqual(result.afterPreviewClose.pane0.selected, ['item-3'], 'sibling pane retains the final preview selection');
+  assert.deepEqual(result.afterPreviewClose.pane0.selected, ['item-5'], 'sibling pane retains its final preview selection');
   assert.deepEqual(result.afterPreviewClose.pane1.selected, ['item-3'], 'active pane retains the final preview selection');
 });
