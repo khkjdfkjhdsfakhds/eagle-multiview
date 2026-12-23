@@ -23,7 +23,7 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-fol
       { id: 'A', name: 'A', children: [{ id: 'B', name: 'B', children: [{ id: 'C', name: 'C', children: [{ id: 'D', name: 'D', children: [] }] }, ...leaf('b', 3)] }] }
     ];
     navigate({ kind: 'folder', id: 'C' }, { refreshView: false, skipDiscard: true });
-    state.expandedFolders = new Set(['A', 'B']);
+    state.expandedFolders = new Set(['folder:A', 'folder:B']);
     renderFolderTree();
     const press = async () => {
       document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true }));
@@ -43,10 +43,43 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-fol
     const third = await press();
     const fourth = await press();
     navigate({ kind: 'all' }, { refreshView: false, skipDiscard: true });
-    state.expandedFolders = new Set(['A', 'B', 'C', 'other']);
+    state.expandedFolders = new Set(['folder:A', 'folder:B', 'folder:C', 'folder:other']);
     renderFolderTree();
     const rootCollapse = await press();
-    return { first, second, third, fourth, rootCollapse };
+    const scope = state.folderShortcuts;
+    const revision = (scope.snapshot?.revision || 0) + 1;
+    const records = [
+      { id: 'sc_root', parentId: null, targetFolderId: 'C' },
+      { id: 'sc_other', parentId: 'other', targetFolderId: 'C' }
+    ].map(record => ({ ...record, createdRevision: revision, modifiedRevision: revision, beforeFolderId: null }));
+    const snapshot = { libraryPath: state.library.path, hubInstance: scope.hubInstance, revision };
+    acceptFolderShortcuts({ ...snapshot, shortcuts: records });
+    await press();
+    const row = key => document.querySelector('#folderTree [data-folder-instance-key="' + key + '"]');
+    const rootShortcut = row('shortcut:sc_root');
+    rootShortcut.click();
+    row('shortcut:sc_root/folder:D').click();
+    const opened = {
+      queryFolder: state.currentView.id,
+      crumbLabels: $('#breadcrumb')._crumbs.map(crumb => crumb.label).slice(1),
+      editable: $('#breadcrumb').dataset.eagleEditable,
+      activeKey: $('#folderTree .folder-row.active').dataset.folderInstanceKey,
+      otherVisible: !!row('shortcut:sc_other/folder:D'),
+      canonicalVisible: !!row('folder:D'),
+      realDeleteDataset: rootShortcut.dataset.folderNodeId || null,
+      targetDataset: rootShortcut.dataset.targetFolderId
+    };
+    const collapseVirtual = await press();
+    const expandVirtual = await press();
+    const flashed = row('shortcut:sc_root/folder:D').classList.contains('located')
+      && !row('shortcut:sc_other/folder:D').classList.contains('located') && !row('folder:D').classList.contains('located');
+    $('#upButton').click();
+    const up = state.currentView.shortcutTrail.at(-1).id;
+    $('#backButton').click();
+    const back = state.currentView.id;
+    acceptFolderShortcuts({ ...snapshot, revision: revision + 1, shortcuts: [records[1]] });
+    const afterRemoval = { view: state.currentView.kind, selected: state.selected.size, toast: $('#toast').textContent };
+    return { first, second, third, fourth, rootCollapse, opened, collapseVirtual, expandVirtual, flashed, up, back, afterRemoval };
   })()`);
   console.log('FOLDER_LOCATE ' + JSON.stringify(result));
   win.destroy(); app.quit();

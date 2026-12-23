@@ -24,7 +24,7 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-sid
       chain = [{ id: 'deep-' + depth, name: '第' + depth + '层参考文件夹', imageCount: 12345, descendantImageCount: 12345, children: chain }];
     }
     state.library.folders = [...state.library.folders, ...chain];
-    for (let depth = 0; depth < 8; depth++) state.expandedFolders.add('deep-' + depth);
+    for (let depth = 0; depth < 8; depth++) state.expandedFolders.add('folder:deep-' + depth);
     renderFolderTree();
     await wait(30);
     const sidebar = document.querySelector('.sidebar').getBoundingClientRect();

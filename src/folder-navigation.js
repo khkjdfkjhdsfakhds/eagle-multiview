@@ -32,6 +32,7 @@
 
   function normalizeView(nodes, view) {
     if (view.kind !== 'folder') return { ...view };
+    if (view.shortcutTrail) return { ...view, shortcutTrail: view.shortcutTrail.map(({ type, id }) => ({ type, id })) };
     const folder = findFolder(nodes, view.id);
     const path = findFolderPath(nodes, view.id);
     return {
@@ -40,8 +41,13 @@
     };
   }
 
-  function parentView(nodes, currentView) {
+  function parentView(nodes, currentView, shortcutModel) {
     if (currentView.kind !== 'folder') return null;
+    if (currentView.shortcutTrail) {
+      if (!shortcutModel) return null;
+      const resolved = shortcutModel.resolveTrail(currentView);
+      return resolved.valid ? resolved.entries.at(-2)?.view || { kind: 'root' } : resolved.view;
+    }
     const folder = findFolder(nodes, currentView.id);
     const path = findFolderPath(nodes, currentView.id);
     const parentId = folder?.parent || path.at(-2)?.id || (!folder ? currentView.parentId : null);

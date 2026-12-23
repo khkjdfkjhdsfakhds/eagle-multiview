@@ -43,7 +43,7 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-fol
     out.confirmText = probe.confirms[0];
     await until(() => state.currentView.kind === 'folder' && state.currentView.id === 'new-root', 'opened new folder');
     out.opened = state.currentView.id;
-    out.expanded = state.expandedFolders.has('new-root');
+    out.expanded = state.expandedFolders.has('folder:new-root');
 
     // 2. 新建 menu row and the menu-bar command both open the folder picker.
     $('#newButton').click();

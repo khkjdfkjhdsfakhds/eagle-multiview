@@ -50,6 +50,24 @@ test('keeps memory and revision intact after a failed write and permits retry', 
   assert.equal((await store.get(libraryPath)).revision, 1);
 });
 
+test('aborted cleanup keeps the confirmed records and queued calls see the correct revision', async t => {
+  const { file, store, libraryPath } = await fixture(t);
+  const created = await store.create({ libraryPath, revision: 0, parentId: null, targetFolderIds: ['a', 'b'] });
+  const ids = created.affected.map(record => record.id);
+  const request = { libraryPath, revision: 1, expectedShortcutIds: ids };
+  await assert.rejects(store.cleanupBroken(request, async () => [ids[0]]), /已变化/);
+  await assert.rejects(store.cleanupBroken(request, async () => ids, () => { throw new Error('tree changed'); }), /tree changed/);
+  assert.equal((await new FolderShortcutStore(file).get(libraryPath)).revision, 1);
+  assert.equal((await store.get(libraryPath)).shortcuts.length, 2);
+  const [cleaned, stale] = await Promise.all([
+    store.cleanupBroken(request, async () => [...ids].reverse()),
+    store.remove({ libraryPath, revision: 1, shortcutIds: [ids[0]] })
+  ]);
+  assert.equal(cleaned.revision, 2);
+  assert.deepEqual(cleaned.shortcuts, []);
+  assert.equal(stale.conflict, true);
+});
+
 test('isolates damaged files and refuses to overwrite a newer version', async t => {
   const { file, store, libraryPath } = await fixture(t);
   await fs.mkdir(path.dirname(file), { recursive: true });

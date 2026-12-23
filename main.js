@@ -3202,6 +3202,7 @@ function setupIPC() {
   handleRPC('folder-shortcuts:get', folderShortcuts.get);
   handleRPC('folder-shortcuts:create', folderShortcuts.create);
   handleRPC('folder-shortcuts:remove', folderShortcuts.remove);
+  handleRPC('folder-shortcuts:cleanup-broken', folderShortcuts.cleanupBroken);
   handleRPC('folder-covers:get', async (_event, { libraryPath }) => {
     await hub.ensureLibraryPath(libraryPath);
     return getFolderCoverStore().get(libraryPath);

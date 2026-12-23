@@ -40,7 +40,7 @@ async function run() {
     renderFolderTree();
     same('initial');
 
-    for (const folder of all) if (folder.children?.length) state.expandedFolders.add(folder.id);
+    for (const folder of all) if (folder.children?.length) state.expandedFolders.add('folder:' + folder.id);
     renderFolderTree();
     same('expand all');
 
@@ -95,7 +95,7 @@ async function run() {
 
     // The same kinds of change back to back, compared only at the end, so
     // drift that builds up across in-place updates shows too.
-    for (const folder of all) if (folder.children?.length) state.expandedFolders.add(folder.id);
+    for (const folder of all) if (folder.children?.length) state.expandedFolders.add('folder:' + folder.id);
     renderFolderTree();
     click('F1'); click('F0-2'); click('F1');
     const again = structuredClone(state.library);

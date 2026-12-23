@@ -55,6 +55,51 @@ test('canonical traversal terminates when given cyclic or repeated objects', () 
   assert.equal(model.evaluate('a', 'b').reason, '会形成循环');
 });
 
+test('projects distinct instances and resolves the longest still-valid virtual path', () => {
+  const folders = [{ id: 'library', children: [{ id: 'target', children: [{ id: 'leaf' }] }] },
+    { id: 'mount' }, { id: 'destination' }];
+  const records = [record('sc_root', null, 'target'), record('sc_mount', 'mount', 'target'),
+    record('sc_inner', 'leaf', 'destination')];
+  const model = shortcuts.buildModel(folders, records);
+  const rootEntry = model.entries(null).find(entry => entry.shortcut?.id === 'sc_root');
+  const mountEntry = model.entries('mount').find(entry => entry.shortcut?.id === 'sc_mount');
+  const leaf = model.entries('target', mountEntry.view.shortcutTrail)[0];
+  const inner = model.entries('leaf', leaf.view.shortcutTrail)[0];
+  assert.equal(rootEntry.key, 'shortcut:sc_root');
+  assert.equal(leaf.key, 'shortcut:sc_mount/folder:leaf');
+  assert.equal(model.entries('target', rootEntry.view.shortcutTrail)[0].key, 'shortcut:sc_root/folder:leaf');
+  assert.equal(model.entries('target')[0].key, 'folder:leaf');
+  assert.deepEqual(inner.view, { kind: 'folder', id: 'destination', shortcutTrail: [
+    { type: 'folder', id: 'mount' }, { type: 'shortcut', id: 'sc_mount' },
+    { type: 'folder', id: 'leaf' }, { type: 'shortcut', id: 'sc_inner' }
+  ] });
+  assert.deepEqual(model.resolveTrail(inner.view).entries.map(entry => entry.key),
+    ['folder:mount', 'shortcut:sc_mount', 'shortcut:sc_mount/folder:leaf', inner.key]);
+  assert.deepEqual(model.viewForInstanceKey(inner.key), inner.view);
+  const changed = shortcuts.buildModel(folders, records.slice(0, 2));
+  assert.deepEqual(changed.resolveTrail(inner.view).view, leaf.view);
+  assert.equal(changed.resolveTrail(inner.view).valid, false);
+  assert.deepEqual(shortcuts.buildModel(folders).resolveTrail(inner.view).view, { kind: 'folder', id: 'mount' });
+  assert.deepEqual(shortcuts.buildModel(folders).resolveTrail(rootEntry.view).view, { kind: 'root' });
+  assert.equal(model.resolveTrail({ ...inner.view, id: 'target' }).valid, false);
+  const lockedMount = shortcuts.buildModel([{ id: 'mount', password: true }, folders[0], folders[2]], records);
+  assert.deepEqual(lockedMount.resolveTrail(inner.view).view, { kind: 'root' });
+});
+
+test('moving a real folder onto a shortcut placement blocks it and moving it out restores it', () => {
+  const records = [record('sc_target', 'mount', 'target'), record('sc_orphan', 'gone', 'target')];
+  const original = [{ id: 'mount' }, { id: 'source', children: [{ id: 'target' }] }];
+  const ready = shortcuts.buildModel(original, records);
+  const [shortcut] = ready.entries('mount');
+  const duplicate = shortcuts.buildModel([{ id: 'mount', children: [{ id: 'target' }] }], records);
+  assert.deepEqual(duplicate.cleanableIds, ['sc_orphan']);
+  assert.equal(duplicate.children('gone').length, 0);
+  assert.equal(duplicate.status.get('sc_target').kind, 'conflict');
+  assert.equal(duplicate.entries('mount').find(entry => entry.shortcut?.id === 'sc_target').view, null);
+  assert.deepEqual(duplicate.resolveTrail(shortcut.view).view, { kind: 'folder', id: 'mount' });
+  assert.equal(shortcuts.buildModel(original, records).resolveTrail(shortcut.view).valid, true);
+});
+
 test('older broadcasts cannot overwrite a snapshot and a new host can restart its revision', () => {
   const current = { libraryPath: '/fixture.library', hubInstance: 'host-a', revision: 4, shortcuts: [] };
   const scope = { libraryPath: current.libraryPath, hubInstance: current.hubInstance, snapshot: current };

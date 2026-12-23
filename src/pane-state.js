@@ -7,10 +7,13 @@
   const folderIndex = typeof module === 'object' && module.exports
     ? require('./folder-index')
     : root.EagleMVFolderIndex;
-  const api = factory(querySpec, folderIndex);
+  const shortcuts = typeof module === 'object' && module.exports
+    ? require('./folder-shortcuts')
+    : root.EagleMVFolderShortcuts;
+  const api = factory(querySpec, folderIndex, shortcuts);
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) root.EagleMVPanestate = api;
-})(typeof window !== 'undefined' ? window : globalThis, (querySpec, folderIndex) => {
+})(typeof window !== 'undefined' ? window : globalThis, (querySpec, folderIndex, shortcuts) => {
   // Query structure, defaults, and filter detection all derive from the
   // declarative field table in query-spec.js.
   const { createQuery, filtersActive, filterCount, normalizeRange } = querySpec;
@@ -471,9 +474,15 @@
     return folderIndex.indexedFolder(folders, id);
   }
 
-  function validateSessionView(view, folders = [], smartFolders = []) {
+  function validateSessionView(view, folders = [], smartFolders = [], shortcutModel) {
     if (!view || typeof view !== 'object') return { kind: 'root' };
     if (view.kind === 'folder') {
+      if (view.shortcutTrail !== undefined) {
+        const shortcutTrail = shortcuts.normalizeTrail(view.shortcutTrail);
+        if (!shortcutTrail || !shortcuts.safeId(view.id)) return { kind: 'root' };
+        const virtualView = { kind: 'folder', id: view.id, shortcutTrail };
+        return shortcutModel ? shortcutModel.resolveTrail(virtualView).view : virtualView;
+      }
       const exists = findFolderInTree(folders, view.id);
       return exists ? { kind: 'folder', id: view.id } : { kind: 'root' };
     }
@@ -486,12 +495,14 @@
     return { kind: 'root' };
   }
 
-  function createSessionState({ layout = 'single', splitRatios = null, activePaneId = null, panes = [] } = {}) {
+  function createSessionState({ layout = 'single', splitRatios = null, activePaneId = null, libraryPath, panes = [] } = {}) {
     const validLayout = paneLayoutSpecs[layout] ? layout : 'single';
     const ratios = splitRatios || defaultSplitRatios(validLayout);
     const normalizedPanes = (panes || []).map((pane, index) => ({
       id: pane?.id || `pane-${index + 1}`,
-      view: pane?.view || (pane?.currentView ? { ...pane.currentView } : { kind: 'root' }),
+      view: sessionView(pane?.view || pane?.currentView || { kind: 'root' }),
+      ...(Number.isFinite(pane?.scrollTop) && pane.scrollTop > 0 ? { scrollTop: pane.scrollTop } : {}),
+      ...(pane?.scrollTop > 0 && pane.items?.length ? { loadedCount: pane.items.length } : {}),
       sort: pane?.sort || 'default',
       sortDir: pane?.sortDir || 'auto',
       // Pane ids are renumbered on every launch, so the layout mode and the
@@ -501,6 +512,7 @@
     const resolvedActiveId = activePaneId || (normalizedPanes[0]?.id || 'pane-1');
     return {
       layout: validLayout,
+      ...(libraryPath ? { libraryPath } : {}),
       splitRatios: {
         cols: Array.isArray(ratios.cols) ? [...ratios.cols] : ['1fr'],
         rows: Array.isArray(ratios.rows) ? [...ratios.rows] : ['1fr']
@@ -509,6 +521,10 @@
       activeIndex: Math.max(0, normalizedPanes.findIndex(pane => pane.id === resolvedActiveId)),
       panes: normalizedPanes
     };
+  }
+
+  function sessionView(view) {
+    return view.kind === 'folder' && view.shortcutTrail !== undefined ? validateSessionView(view) : { ...view };
   }
 
   function calculateSplitRatios(axis, index, startSizes, delta, totalDimension, minSize = (axis === 'col' ? 180 : 150)) {

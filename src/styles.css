@@ -2916,6 +2916,7 @@ body.web-client .content-pane .heading-path-row .breadcrumb button { max-width: 
 }
 .context-menu-row:hover, .context-menu-row.submenu-open { background: #0072ef; color: white; }
 .context-menu-row.disabled { opacity: .35; pointer-events: none; }
+.context-menu-note { padding: 8px; color: var(--muted); overflow-wrap: anywhere; }
 .context-menu-row.danger:hover { background: #9b3c4b; }
 .context-menu-leading { width: 18px; height: 18px; display: grid; place-items: center; color: #bfc4cd; }
 .context-menu-check { font-size: 12px; line-height: 1; }
@@ -3476,7 +3477,8 @@ html:where(.touch-ui) { -webkit-tap-highlight-color: transparent; }
 .folder-icon:has(.folder-shortcut-badge) { position: relative; }
 .folder-icon .folder-shortcut-badge { position: absolute; top: 7px; left: 6px; width: 12px; height: 12px; }
 .folder-thumbnail .folder-shortcut-badge { position: absolute; bottom: 6px; left: 6px; width: 22px; height: 22px; padding: 2px; }
-.folder-shortcut-unavailable .folder-name, .folder-shortcut-unavailable .folder-meta { color: var(--muted); }
+.folder-shortcut-unavailable :is(.folder-name, .folder-meta, .folder-shortcut-badge) { color: var(--muted); }
+.folder-shortcut-unavailable .folder-name { min-width: 0; text-overflow: ellipsis; overflow: hidden; }
 .folder-shortcut-picker h2 { margin-bottom: 8px; }
 #folderShortcutPickerEndpoint { margin: 0 0 12px; color: var(--muted); }
 .folder-shortcut-picker-rows { margin-top: 8px; max-height: min(42dvh, 360px); overflow: auto; }

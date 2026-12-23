@@ -2,8 +2,24 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+
+test('session keeps ID-only shortcut trails while waiting for the shortcut snapshot', () => {
+  const { createSessionState, validateSessionView } = require('../src/pane-state');
+  const { buildModel } = require('../src/folder-shortcuts');
+  const folders = [{ id: 'mount' }, { id: 'source', children: [{ id: 'target' }] }];
+  const view = { kind: 'folder', id: 'target', shortcutTrail: [
+    { type: 'folder', id: 'mount', name: 'stale' }, { type: 'shortcut', id: 'sc_mount' }
+  ] };
+  const pane = createSessionState({ libraryPath: '/A.library', panes: [{ currentView: view, scrollTop: 212 }] }).panes[0];
+  assert.equal(pane.scrollTop, 212);
+  assert.deepEqual(pane.view.shortcutTrail, [{ type: 'folder', id: 'mount' }, { type: 'shortcut', id: 'sc_mount' }]);
+  assert.deepEqual(validateSessionView(pane.view, [], []), pane.view);
+  assert.deepEqual(validateSessionView(pane.view, folders, [], buildModel(folders)), { kind: 'folder', id: 'mount' });
+});
+
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 const {
   createQuery,
   cloneQuery,
@@ -66,10 +82,19 @@ test('entering a folder search result clears only the text search', () => {
 
 test('folder cards share the search-exiting navigation path', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer.js'), 'utf8');
-  assert.match(source, /function enterFolderFromGrid\(folderId\)[\s\S]*?navigate\(\{ kind: 'folder', id: folderId \}, \{ exitSearch: true \}\)/);
-  assert.match(source, /if \(touch && state\.selectedFolderCard === folderId && !state\.selected\.size\) \{ enterFolderFromGrid\(folderId\); return; \}/);
-  assert.match(source, /if \(folder\) \{ enterFolderFromGrid\(folder\.dataset\.openFolder\); return; \}/);
-  assert.match(source, /event\.key === 'Enter' && state\.selectedFolderCard\) \{ event\.preventDefault\(\); enterFolderFromGrid\(state\.selectedFolderCard\); \}/);
+  const trail = [{ type: 'shortcut', id: 'sc_1' }, { type: 'folder', id: 'child' }];
+  const card = { dataset: { folderId: 'child', shortcutTrail: JSON.stringify(trail) } };
+  const calls = [];
+  const context = vm.createContext({
+    CSS: { escape: value => value },
+    paneRoot: () => ({ querySelector: selector => selector.includes('shortcut:sc_1/folder:child') ? card : null }),
+    navigate: (view, options) => calls.push(structuredClone({ view, options }))
+  });
+  for (const name of ['enterFolderFromGrid', 'enterFolderInstance', 'descriptorFromTarget']) {
+    vm.runInContext(source.match(new RegExp(`^function ${name}\\([\\s\\S]*?^}\\n`, 'm'))[0], context);
+  }
+  context.enterFolderFromGrid('shortcut:sc_1/folder:child');
+  assert.deepEqual(calls, [{ view: { kind: 'folder', id: 'child', shortcutTrail: trail }, options: { exitSearch: true } }]);
 });
 
 test('range selection falls back safely when the previous anchor disappeared', () => {

@@ -118,6 +118,7 @@ contextBridge.exposeInMainWorld('eagleMV', {
   getFolderShortcuts: data => ipcRenderer.invoke('folder-shortcuts:get', data),
   createFolderShortcuts: data => ipcRenderer.invoke('folder-shortcuts:create', data),
   removeFolderShortcuts: data => ipcRenderer.invoke('folder-shortcuts:remove', data),
+  cleanupBrokenFolderShortcuts: data => ipcRenderer.invoke('folder-shortcuts:cleanup-broken', data),
   onFolderShortcutsChanged: callback => on('folder-shortcuts:changed', callback),
   getManualOrders: data => ipcRenderer.invoke('manual-order:get', data),
   moveManualOrder: data => ipcRenderer.invoke('manual-order:move', data),

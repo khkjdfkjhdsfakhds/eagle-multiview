@@ -321,8 +321,11 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
   // they sit on screen before moving them).
   function sidebarOrder(ctx, ids) {
     const wanted = new Set(ids), rank = new Map();
+    const visited = new Set();
     const visit = (folders, parentId) => {
       for (const folder of ctx.folderOrder ? ctx.folderOrder(parentId, folders) : folders || []) {
+        if (visited.has(folder.id)) continue;
+        visited.add(folder.id);
         if (wanted.has(folder.id)) rank.set(folder.id, rank.size);
         if (rank.size === wanted.size) return;
         visit(folder.children, folder.id);
@@ -400,7 +403,7 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
     if (dragAttached) return;
     dragAttached = true;
     const isFolderDrag = event => Array.from(event.dataTransfer?.types || []).includes(FOLDER_TYPE);
-    const treeRowAt = (x, y) => document.elementFromPoint(x, y)?.closest?.('#folderTree .folder-row[data-folder-node-id]') || null;
+    const treeRowAt = (x, y) => document.elementFromPoint(x, y)?.closest?.('#folderTree .folder-row[data-folder-instance-key]') || null;
     // The row ending at most 20px above the pointer. Rows of every depth reach
     // the tree's right edge and stack without gaps, so probing that edge finds
     // it without measuring every row (a fully expanded tree has ~6,000).
@@ -413,8 +416,7 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
       return rect.height && event.clientY >= rect.bottom && event.clientY <= rect.bottom + 20 ? row : null;
     };
     const destination = (event, ctx) => {
-      if (event.target.closest?.('[data-shortcut-id]')) return null;
-      let node = event.target.closest?.('[data-folder-node-id], [data-folder-node-root], [data-crumb-folder-id], [data-crumb-root]');
+      let node = event.target.closest?.('[data-folder-instance-key], [data-folder-node-id], [data-folder-node-root], [data-crumb-folder-id], [data-crumb-root]');
       // The space immediately below the final visible child is its after slot.
       if (!node && event.target.closest?.('#folderTree')) node = rowEndingAbove(event);
       if (!node) {
@@ -423,6 +425,17 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
         const parentId = ctx.paneDestination?.(pane.dataset.paneId);
         return parentId === undefined ? null : { node: pane, parentId };
       }
+      if (node.dataset.shortcutId) {
+        const shortcutTarget = ctx.folderDropTargetId?.(node);
+        if (!shortcutTarget) return null;
+        if (node.matches('.folder-row')) {
+          const rect = node.getBoundingClientRect();
+          const point = (event.clientY - rect.top) / rect.height;
+          if (point <= .25 || point >= .75) return null;
+        }
+        return { node, parentId: shortcutTarget };
+      }
+      if (node.dataset.shortcutTrail && !ctx.folderDropTargetId?.(node)) return null;
       const parentId = node.hasAttribute('data-folder-node-root') || node.hasAttribute('data-crumb-root')
         ? null : node.dataset.crumbFolderId || node.dataset.folderNodeId;
       if (node.matches('.folder-row[data-folder-node-id]')) {
@@ -472,6 +485,12 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
       // A tree row that is one of the selected folders drags them all, minus
       // any inside another selected one (it travels with that one), as Eagle.
       const selection = (ctx.folderSelection || []).filter(id => byId.has(id));
+      if (ctx.mixedFolderSelection && selection.includes(source.folder.id) && sourceNode.matches('.folder-row')) {
+        activeFolderDrag = null;
+        event.preventDefault();
+        notify('请分别选择真实文件夹或快捷方式');
+        return;
+      }
       if (api.moveFolders && selection.length > 1 && selection.includes(source.folder.id) && sourceNode.matches('.folder-node > .folder-row')) {
         const picked = new Set(selection);
         const outer = selection.filter(id => { for (let parent = byId.get(id).parent; parent; parent = byId.get(parent)?.parent) if (picked.has(parent)) return false; return true; });

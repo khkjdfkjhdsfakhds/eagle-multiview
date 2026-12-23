@@ -11,6 +11,18 @@
   const folderInstanceKey = (id, prefix) => prefix ? `${prefix}/folder:${id}` : `folder:${id}`;
   const shortcutInstanceKey = (id, prefix) => prefix ? `${prefix}/shortcut:${id}` : `shortcut:${id}`;
 
+  function normalizeTrail(trail) {
+    if (!Array.isArray(trail) || !trail.some(segment => segment?.type === 'shortcut')) return null;
+    if (!trail.every(segment => safeId(segment?.id) && (segment.type === 'folder'
+      || (segment.type === 'shortcut' && segment.id.startsWith('sc_'))))) return null;
+    return trail.map(({ type, id }) => ({ type, id }));
+  }
+
+  function trailKey(trail) {
+    const firstShortcut = trail?.findIndex(segment => segment.type === 'shortcut') ?? -1;
+    return firstShortcut < 0 ? '' : trail.slice(firstShortcut).map(({ type, id }) => `${type}:${id}`).join('/');
+  }
+
   function acceptsSnapshot(scope, snapshot) {
     return Boolean(snapshot && scope.libraryPath && scope.libraryPath === snapshot.libraryPath
       && (!scope.hubInstance || scope.hubInstance === snapshot.hubInstance)
@@ -94,6 +106,7 @@
       if (!byParent.has(record.parentId)) byParent.set(record.parentId, []);
       byParent.get(record.parentId).push(record);
     }
+    const byId = new Map(ordered.map(record => [record.id, record]));
 
     function path(id) {
       const result = [];
@@ -125,8 +138,80 @@
       return targetId => evaluate(targetId, fixedId, target => ancestors.has(target));
     }
 
-    return { canonical, status, evaluate, pickerEvaluator, path, children: id => byParent.get(id) || [] };
+    function entry(parentId, trail, type, id) {
+      const shortcut = type === 'shortcut' ? byId.get(id) : null;
+      const folderId = shortcut ? shortcut.targetFolderId : id;
+      const folder = canonical.get(folderId)?.folder;
+      const prefix = trailKey(trail);
+      const key = shortcut ? shortcutInstanceKey(id, prefix) : folderInstanceKey(id, prefix);
+      const active = shortcut ? status.get(id)?.ok === true : Boolean(folder);
+      const nextTrail = trail || shortcut
+        ? [...(trail || path(parentId).map(node => ({ type: 'folder', id: node.id }))), { type, id }] : null;
+      const view = active ? { kind: 'folder', id: folderId, ...(nextTrail && { shortcutTrail: nextTrail }) } : null;
+      return { key, folder, shortcut, view };
+    }
+
+    function shortcutEntries(parentId, trail) {
+      return (byParent.get(parentId) || []).map(record => entry(parentId, trail, 'shortcut', record.id));
+    }
+
+    function entries(parentId, trail) {
+      return [
+        ...(edges.get(parentId) || []).map(id => entry(parentId, trail, 'folder', id)),
+        ...shortcutEntries(parentId, trail)
+      ];
+    }
+
+    function resolveTrail(view) {
+      const resolved = [];
+      const trail = normalizeTrail(view.shortcutTrail);
+      let current = { kind: 'root' };
+      const visited = new Set();
+      for (const { type, id } of trail || []) {
+        const parentId = current.id ?? null;
+        const parent = type === 'shortcut' ? byId.get(id)?.parentId : canonical.get(id)?.parentId;
+        if (parent !== parentId) break;
+        const next = entry(parentId, current.shortcutTrail, type, id);
+        if (!next.view || canonical.get(next.view.id)?.locked || visited.has(next.view.id)) break;
+        visited.add(next.view.id);
+        resolved.push(next);
+        current = next.view;
+      }
+      const valid = Boolean(trail && resolved.length === trail.length && current.id === view.id);
+      if (!valid && trail && resolved.length === trail.length) {
+        resolved.pop();
+        current = resolved.at(-1)?.view || { kind: 'root' };
+      }
+      return { valid, view: current, entries: resolved };
+    }
+
+    function viewForInstanceKey(key) {
+      const segments = key.split('/').map(segment => {
+        const [type, id] = segment.split(':');
+        return { type, id };
+      });
+      const first = segments[0];
+      if (first.type === 'folder' && segments.length === 1 && canonical.has(first.id) && !canonical.get(first.id).locked) {
+        return { kind: 'folder', id: first.id };
+      }
+      const mount = byId.get(first.id);
+      if (first.type !== 'shortcut' || !mount) return null;
+      const last = segments.at(-1);
+      const id = last.type === 'shortcut' ? byId.get(last.id)?.targetFolderId : last.id;
+      const shortcutTrail = [...path(mount.parentId).map(folder => ({ type: 'folder', id: folder.id })), ...segments];
+      const resolved = resolveTrail({ id, shortcutTrail });
+      return resolved.valid ? resolved.view : null;
+    }
+
+    const cleanableIds = ordered.filter(record => {
+      const kind = status.get(record.id)?.kind;
+      return kind === 'broken-target' || kind === 'broken-parent';
+    }).map(record => record.id);
+
+    return { canonical, status, evaluate, pickerEvaluator, path, entries, shortcutEntries, resolveTrail, viewForInstanceKey, cleanableIds,
+      children: id => byParent.get(id) || [] };
   }
 
-  return { safeId, safeEndpoint, safeRevision, acceptsSnapshot, validRecord, buildModel, folderInstanceKey, shortcutInstanceKey };
+  return { safeId, safeEndpoint, safeRevision, acceptsSnapshot, validRecord, buildModel,
+    folderInstanceKey, shortcutInstanceKey, normalizeTrail, trailKey };
 });

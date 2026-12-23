@@ -698,6 +698,7 @@
     getFolderShortcuts: data => invoke('folder-shortcuts:get', [data]),
     createFolderShortcuts: data => invoke('folder-shortcuts:create', [data]),
     removeFolderShortcuts: data => invoke('folder-shortcuts:remove', [data]),
+    cleanupBrokenFolderShortcuts: data => invoke('folder-shortcuts:cleanup-broken', [data]),
     onFolderShortcutsChanged: callback => on('folder-shortcuts:changed', callback),
     getManualOrders: data => invoke('manual-order:get', [data]),
     moveManualOrder: data => invoke('manual-order:move', [data]),

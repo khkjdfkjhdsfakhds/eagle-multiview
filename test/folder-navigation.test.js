@@ -2,6 +2,19 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+
+test('parent navigation follows the virtual path into and out of a shortcut', () => {
+  const { parentView } = require('../src/folder-navigation');
+  const { buildModel } = require('../src/folder-shortcuts');
+  const folders = [{ id: 'mount' }, { id: 'target', children: [{ id: 'leaf' }] }];
+  const model = buildModel(folders, [{ id: 'sc_mount', parentId: 'mount', targetFolderId: 'target',
+    createdRevision: 1, modifiedRevision: 1, beforeFolderId: null }]);
+  const [{ view }] = model.entries('mount');
+  const [{ view: leaf }] = model.entries('target', view.shortcutTrail);
+  assert.deepEqual(parentView(folders, leaf, model), view);
+  assert.deepEqual(parentView(folders, view, model), { kind: 'folder', id: 'mount' });
+});
+
 const { normalizeView, parentView, recordViewNavigation, folderMoveDelta, folderScopeRemovable, flattenFolders, searchFolders, overlayFolder, itemFolderLocations } = require('../src/folder-navigation');
 
 const folders = [{
