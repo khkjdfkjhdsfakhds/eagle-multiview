@@ -24,6 +24,7 @@
       for (const node of document.querySelectorAll('[data-folder-node-drop]')) node.removeAttribute('data-folder-node-drop');
     };
     const hasPayload = event => Array.from(event.dataTransfer?.types || []).includes(TYPE);
+    const hasFolderType = event => Array.from(event.dataTransfer?.types || []).includes(FOLDER_TYPE);
     const isManual = event => window.EagleMVDragDrop?.folderDragKind(event.dataTransfer) !== 'shortcut'
       && (hasPayload(event) || Boolean(nativeSource()));
     const nodeFor = event => event.target.closest?.('.item-card, [data-folder-node-id]');
@@ -64,7 +65,7 @@
       event.stopImmediatePropagation();
     }, true);
     document.addEventListener('dragover', event => {
-      if (Array.from(event.dataTransfer?.types || []).includes(FOLDER_TYPE) && event.target.closest?.('#folderTree')) { clear(); return; }
+      if (hasFolderType(event) && (event.target.closest?.('#folderTree') || !drag || (drag.kind === 'folders' && event.altKey))) { clear(); return; }
       if (!isManual(event)) return;
       clear(); const target = destination(event);
       if (!target || target.middle) return;
@@ -77,7 +78,7 @@
       if (allowed) {feedback=target.node; feedback.dataset.manualDrop=`${target.vertical?'vertical':'horizontal'}-${target.position}`;}
     }, true);
     document.addEventListener('drop', event => {
-      if (Array.from(event.dataTransfer?.types || []).includes(FOLDER_TYPE) && event.target.closest?.('#folderTree')) { clear(); drag = null; return; }
+      if (hasFolderType(event) && (event.target.closest?.('#folderTree') || !drag || (drag.kind === 'folders' && event.altKey))) { clear(); drag = null; return; }
       if (!isManual(event)) return;
       clear(); const target = destination(event, true);
       if (!target) return;

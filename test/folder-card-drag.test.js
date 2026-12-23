@@ -64,6 +64,26 @@ test('planMoveMany & moveCandidates validate batch shortcut moves atomically', (
 
   // Cycle check through a moving shortcut rejects
   assert.equal(Boolean(model.moveCandidates(['sc_a', 'sc_c'], 'srcCchild').ok), false);
+
+  // Valid same-parent reorder must NOT falsely trip cycle via inactive downstream shortcut
+  const cycleTree = [
+    { id: 'P', name: 'P', children: [{ id: 'pAnchor', name: 'PAnchor', children: [] }] },
+    { id: 'X', name: 'X', children: [{ id: 'Z', name: 'Z', children: [] }] },
+    { id: 'Y', name: 'Y', children: [] }
+  ];
+  const cycleShortcuts = [
+    { id: 'sc_x', targetFolderId: 'X', parentId: 'P', beforeFolderId: null, createdRevision: 1, modifiedRevision: 1 },
+    { id: 'sc_y', targetFolderId: 'Y', parentId: 'P', beforeFolderId: null, createdRevision: 2, modifiedRevision: 2 },
+    { id: 'sc_z', targetFolderId: 'P', parentId: 'Z', beforeFolderId: null, createdRevision: 3, modifiedRevision: 3 }
+  ];
+  const cycleModel = buildModel(cycleTree, cycleShortcuts);
+  assert.equal(cycleModel.status.get('sc_z').kind, 'conflict');
+  assert.equal(cycleModel.moveCandidates(['sc_x', 'sc_y'], 'P').ok, true);
+  assert.equal(cycleModel.planMoveMany({
+    shortcutIds: ['sc_x', 'sc_y'],
+    parentId: 'P',
+    placement: { position: 'before', anchor: { type: 'folder', id: 'pAnchor' }, siblingOrder: ['folder:pAnchor', 'shortcut:sc_x', 'shortcut:sc_y'] }
+  }).beforeFolderId, 'pAnchor');
 });
 
 test('FolderShortcutStore and RPC execute atomic multi-shortcut move and reject conflicts', async t => {
@@ -227,7 +247,12 @@ test('drag-drop, manual-order-ui, and feature-ui coordinate multi-folder and mul
   const makeNode = (dataset, isCard = true) => ({
     dataset,
     marks: new Map(),
-    matches: sel => (sel.includes('.folder-card') && isCard) || sel.includes('data-folder-node-id'),
+    matches: sel => sel.split(',').some(part => {
+      const s = part.trim();
+      if (s === '.folder-row' || s.startsWith('.folder-row[')) return !isCard && Boolean(dataset.folderNodeId);
+      if (s === '.folder-card' || s.startsWith('.folder-card[')) return isCard;
+      return s.includes('data-folder-node-id') && Boolean(dataset.folderNodeId);
+    }),
     closest(sel) {
       if (sel.includes('.folder-row')) return isCard ? null : this;
       if (sel.includes('[data-shortcut-id]') && !dataset.shortcutId) return null;
@@ -246,9 +271,22 @@ test('drag-drop, manual-order-ui, and feature-ui coordinate multi-folder and mul
   const f1Node = makeNode({ folderNodeId: 'f1', folderInstanceKey: 'folder:f1' }, true);
   const f2Self = makeNode({ folderNodeId: 'f2', folderInstanceKey: 'folder:f2' }, true);
   const destNode = makeNode({ folderNodeId: 'dest', folderInstanceKey: 'folder:dest' }, true);
+  const destChildNode = makeNode({ folderNodeId: 'destChild', folderInstanceKey: 'folder:destChild' }, true);
+  folders.find(f => f.id === 'dest').children.push({ id: 'destChild', name: 'DestChild', children: [] });
   dispatch('dragstart', { target: f1Node, dataTransfer: t1, clientX: 50, clientY: 50 });
   const parsed = JSON.parse(t1.getData(drag.FOLDER_TYPE));
   assert.deepEqual(parsed.ids, ['f1', 'f2']);
+
+  // Option-drag with 2 real folders on sibling edge must not allow reorder or copy
+  const callsBeforeAlt = calls.length;
+  dispatch('dragover', { target: f2Self, dataTransfer: t1, altKey: true, clientX: 10, clientY: 50 });
+  assert.equal(t1.dropEffect, 'none');
+  dispatch('drop', { target: f2Self, dataTransfer: t1, altKey: true, clientX: 10, clientY: 50 });
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(calls.length, callsBeforeAlt);
+
+  // Re-arm t1 for center drop test
+  dispatch('dragstart', { target: f1Node, dataTransfer: t1, clientX: 50, clientY: 50 });
 
   // Hovering f2 center must be disallowed because f2 is part of active drag batch
   dispatch('dragover', { target: f2Self, dataTransfer: t1, clientX: 50, clientY: 50 });
@@ -260,6 +298,18 @@ test('drag-drop, manual-order-ui, and feature-ui coordinate multi-folder and mul
   dispatch('drop', { target: destNode, dataTransfer: t1, clientX: 50, clientY: 50 });
   await new Promise(r => setTimeout(r, 10));
   assert.equal(calls.some(([op, req]) => op === 'moveFolders' && req.ids.join(',') === 'f1,f2' && req.parentId === 'dest'), true);
+
+  // Dropping batch on outer 25% edge of cross-parent card places as sibling of that parent, never inside the card
+  const tEdge = touch.createTransfer();
+  dispatch('dragstart', { target: f1Node, dataTransfer: tEdge, clientX: 50, clientY: 50 });
+  dispatch('dragover', { target: destChildNode, dataTransfer: tEdge, clientX: 10, clientY: 50 });
+  assert.equal(tEdge.dropEffect, 'move');
+  dispatch('drop', { target: destChildNode, dataTransfer: tEdge, clientX: 10, clientY: 50 });
+  await new Promise(r => setTimeout(r, 10));
+  const edgeMove = calls.filter(([op]) => op === 'moveFolders').at(-1)?.[1];
+  assert.equal(edgeMove?.parentId, 'dest');
+  assert.equal(edgeMove?.anchorId, 'destChild');
+  assert.equal(edgeMove?.position, 'before');
 
   // Batch shortcut drag dispatches once with full shortcutIds array
   const t2 = touch.createTransfer();

@@ -471,17 +471,20 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
       if (node.dataset.shortcutTrail && !ctx.folderDropTargetId?.(node)) return null;
       const parentId = node.hasAttribute('data-folder-node-root') || node.hasAttribute('data-crumb-root')
         ? null : node.dataset.crumbFolderId || node.dataset.folderNodeId;
-      if (node.matches('.folder-row[data-folder-node-id]')) {
-        const rect = node.getBoundingClientRect();
-        const point = (event.clientY - rect.top) / rect.height;
-        if (point <= .25 || point >= .75) {
+      if (node.matches('.folder-row[data-folder-node-id], .folder-card[data-folder-node-id]')) {
+        const { position, orientation } = edgeAt(event, node);
+        if (position) {
+          if (node.matches('.folder-card')) {
+            const edgeReason = ctx.realCardEdgeReason?.(node);
+            if (edgeReason) return { node, orientation, reason: edgeReason };
+          }
           const { byId } = treeIndex(ctx.folders);
           const entry = byId.get(parentId);
           if (!entry) return null;
           const rawSiblings = entry.parent === null ? ctx.folders : byId.get(entry.parent)?.folder.children || [];
           const siblings = ctx.folderOrder ? ctx.folderOrder(entry.parent, rawSiblings) : rawSiblings;
-          return { node, parentId: entry.parent, placement: { anchorId: parentId,
-            position: point <= .25 ? 'before' : 'after', targetSiblingIds: siblings.map(folder => folder.id),
+          return { node, orientation, parentId: entry.parent, placement: { anchorId: parentId,
+            position, targetSiblingIds: siblings.map(folder => folder.id),
             baseSiblingIds: rawSiblings.map(folder => folder.id) } };
         }
       }

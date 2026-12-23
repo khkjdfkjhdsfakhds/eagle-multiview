@@ -210,6 +210,12 @@
       const record = byId.get(id);
       const source = status.get(id);
       if (!source?.ok) return { ok: false, reason: source?.reason || '快捷方式已移除' };
+      if (record.parentId === parentId) {
+        if (parentId !== null && (!canonical.has(parentId) || canonical.get(parentId).locked)) {
+          return { ok: false, reason: canonical.get(parentId)?.locked ? '受密码保护' : '挂载文件夹已失效' };
+        }
+        return { ok: true, kind: 'active' };
+      }
       if (lastMove?.id !== id) {
         const withoutSource = buildModel(folders, ordered.filter(value => value.id !== id));
         lastMove = { id, evaluate: withoutSource.pickerEvaluator(record.targetFolderId, true) };
@@ -228,11 +234,12 @@
           unique.push(id);
         }
       }
-      const cacheKey = unique.join(',');
+      const changing = unique.filter(id => byId.get(id)?.parentId !== parentId);
+      const cacheKey = `${unique.join(',')}|${changing.join(',')}`;
       if (lastMoveGroup?.key !== cacheKey) {
         let bad = null;
         const targetIds = new Set();
-        const targets = [];
+        const changingTargets = [];
         for (const id of unique) {
           const record = byId.get(id);
           const source = status.get(id);
@@ -245,12 +252,17 @@
             break;
           }
           targetIds.add(record.targetFolderId);
-          targets.push(record.targetFolderId);
+          if (record.parentId !== parentId) changingTargets.push(record.targetFolderId);
         }
-        if (!bad && !targets.length) bad = { ok: false, reason: '快捷方式已移除' };
+        if (!bad && !unique.length) bad = { ok: false, reason: '快捷方式已移除' };
+        const changingSet = new Set(changing);
         const evaluateFn = bad
           ? (() => bad)
-          : buildModel(folders, ordered.filter(value => !seen.has(value.id))).pickerEvaluator(targets, true);
+          : !changing.length
+            ? (targetParent => (targetParent !== null && (!canonical.has(targetParent) || canonical.get(targetParent).locked)
+              ? { ok: false, reason: canonical.get(targetParent)?.locked ? '受密码保护' : '挂载文件夹已失效' }
+              : { ok: true, kind: 'active' }))
+            : buildModel(folders, ordered.filter(value => !changingSet.has(value.id))).pickerEvaluator(changingTargets, true);
         lastMoveGroup = { key: cacheKey, evaluate: evaluateFn };
       }
       return lastMoveGroup.evaluate(parentId);

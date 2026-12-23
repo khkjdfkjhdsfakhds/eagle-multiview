@@ -286,6 +286,19 @@ test('multi-folder menu, removal, copy, and rename classify real, shortcut, and 
   assert.equal(context.shortcutForRemoval(), 'sc_broken');
   assert.equal(context.requestFolderRemovalShortcut(), true);
 
+  // Grid asset selection overrides sidebar multi-shortcut view when focus is outside #folderTree
+  state.sidebarOnlyBrokenSelection = false;
+  state.sidebarBrokenFolderKeys = [];
+  state.currentView = {
+    kind: 'folder',
+    id: 'a',
+    selectedFolderIds: ['a', 'b'],
+    selectedFolderInstances: ['shortcut:sc_a', 'shortcut:sc_b']
+  };
+  state.selected = new Set(['asset-1']);
+  context.document.activeElement = { matches: () => false, closest: () => null };
+  assert.equal(context.shortcutForRemoval(), null);
+
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
     ['remove-folders', ['a', 'b'], { paneId: 'pane-1', selectNext: false }],
     ['batch-rename', ['a', 'b']],
@@ -299,3 +312,96 @@ test('multi-folder menu, removal, copy, and rename classify real, shortcut, and 
   ]);
 });
 
+test('open menu removal uses expectedRecords snapshot and partial delete keeps surviving folders', async () => {
+  const sent = [];
+  const notices = [];
+  const tree = [{ id: 'a', name: 'A', children: [] }, { id: 'b', name: 'B', children: [] }];
+  const paneA = {
+    id: 'pane-1',
+    currentView: { kind: 'folder', id: 'root' },
+    selectedFolderCards: new Set(['a', 'b']),
+    folderCardAnchor: 'a'
+  };
+  const paneB = {
+    id: 'pane-2',
+    currentView: { kind: 'folder', id: 'b' },
+    selectedFolderCards: new Set(),
+    folderCardAnchor: null
+  };
+  const navigated = [];
+  const scope = {
+    libraryPath: '/lib.library',
+    snapshot: {
+      revision: 5,
+      shortcuts: [
+        { id: 'sc_a', modifiedRevision: 4, parentId: 'root' },
+        { id: 'sc_b', modifiedRevision: 4, parentId: 'root' }
+      ]
+    }
+  };
+  const state = {
+    connected: true,
+    library: { path: '/lib.library', folders: tree },
+    panes: [paneA, paneB],
+    activePaneId: 'pane-1',
+    selected: new Set(),
+    folderShortcuts: scope,
+    folderRemovalRedirects: new Map()
+  };
+  const context = vm.createContext({
+    state,
+    document: { activeElement: null },
+    window: {
+      eagleMV: {
+        removeFolderShortcuts: async payload => {
+          sent.push(payload);
+          return { conflict: true, revision: 6, shortcuts: [{ id: 'sc_b', modifiedRevision: 4, parentId: 'root' }] };
+        },
+        removeFolder: async ({ id }) => (id === 'a' ? { ok: true } : { conflict: true })
+      }
+    },
+    acceptFolderShortcuts: () => {},
+    readFolderShortcuts: async () => {},
+    toast: msg => notices.push(msg),
+    shortcutRecord: id => scope.snapshot.shortcuts.find(r => r.id === id) || null,
+    selectionHasShortcuts: keys => Array.isArray(keys) && keys.some(k => String(k).includes('shortcut:')),
+    findFolder: (folders, id) => folders.find(f => f.id === id) || null,
+    subtreeFolderIds: folder => new Set([folder.id]),
+    findFolderPath: (folders, id) => folders.filter(f => f.id === id),
+    viewFolderSelection: view => (view || state.currentView).selectedFolderIds || null,
+    confirmDiscardChanges: () => true,
+    chooseFolderRemoval: async () => ({ isDeleteImages: false }),
+    confirm: () => true,
+    beginForegroundOperation: () => 'tok',
+    endForegroundOperation: () => {},
+    setSyncStatus: () => {},
+    realFolderIdForCard: k => (k.startsWith('folder:') ? k.slice(7) : k),
+    withActivePane: (paneId, fn) => fn(paneId),
+    navigate: view => { navigated.push(view); return true; },
+    renderInspector: () => {},
+    renderGrid: () => {},
+    setTimeout: () => {}
+  });
+  for (const name of ['removeFolderShortcuts', 'removeFoldersById']) {
+    vm.runInContext(extractRendererFn(name), context);
+  }
+
+  // Open menu removal keeps expectedSnapshot records instead of adopting drifted live snapshot
+  const menuSnapshot = {
+    revision: 4,
+    shortcuts: [
+      { id: 'sc_gone', modifiedRevision: 2, parentId: 'root' },
+      { id: 'sc_b', modifiedRevision: 4, parentId: 'root' }
+    ]
+  };
+  assert.equal(await context.removeFolderShortcuts(['sc_gone', 'sc_b'], { expectedSnapshot: menuSnapshot }), false);
+  assert.equal(sent[0].expectedRecords.length, 2);
+  assert.match(notices.at(-1), /请重试/);
+
+  // Partial folder delete prunes confirmed A and leaves failed B selected and unredirected
+  assert.equal(await context.removeFoldersById(['a', 'b']), true);
+  assert.deepEqual([...paneA.selectedFolderCards], ['b']);
+  assert.equal(state.folderRemovalRedirects.has('b'), false);
+  assert.equal(state.folderRemovalRedirects.has('a'), true);
+  assert.equal(navigated.length, 0);
+});

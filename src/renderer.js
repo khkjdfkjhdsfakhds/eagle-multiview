@@ -846,7 +846,18 @@ function triggerTouchLongPress(card, paneId, point) {
   navigator.vibrate?.(10);
   if (card.classList.contains('folder-card')) {
     const key = card.dataset.folderInstanceKey;
-    if (!isFolderCardSelected(key) && !selectFolderCard(key)) return;
+    const pane = paneById(paneId);
+    if (!isFolderCardSelected(key, pane)) {
+      const before = selectedFolderCardKeys(pane).length;
+      if (!before) {
+        if (!selectFolderCard(key)) return;
+      } else {
+        if (selectFolderCard(key, true) && before === 1) {
+          toast('已进入多选：长按其它文件夹继续加选，长按已选文件夹打开菜单', 3200);
+        }
+        return;
+      }
+    }
     showContextMenuAt(point.x, point.y, folderCardMenuData(card, paneId));
     return;
   }
@@ -3465,7 +3476,8 @@ function isFolderCardLocked(key) {
   return Boolean(folderShortcutModel().canonical.get(realId)?.locked || findFolder(state.library?.folders, realId)?.password);
 }
 
-function selectFolderCard(key, additive = false, range = false) {
+let folderCardFocusToken = 0;
+function selectFolderCard(key, additive = false, range = false, { focus = true } = {}) {
   const targetKey = normalizeFolderCardSelection(key);
   if (!targetKey) return false;
   if (!additive && !range && state.selectedFolderCards.size === 1 && state.selectedFolderCards.has(targetKey) && !state.selected.size) {
@@ -3487,12 +3499,15 @@ function selectFolderCard(key, additive = false, range = false) {
   state.selected.clear();
   updateCardSelectionStyles();
   renderInspector();
+  const token = (folderCardFocusToken += 1);
+  if (!focus) return true;
   const paneId = state.activePaneId;
   const focusKey = result.selected.has(targetKey)
     ? folderCardInstanceKey(targetKey)
     : folderCardInstanceKey(result.anchor || [...result.selected].at(-1));
   requestAnimationFrame(() => {
-    if (focusKey && state.activePaneId === paneId && isFolderCardSelected(focusKey)) {
+    if (token === folderCardFocusToken && !state.contextMenu && !blockingSurfaceOpen()
+      && focusKey && state.activePaneId === paneId && isFolderCardSelected(focusKey)) {
       paneQuery(paneId, `.folder-card[data-folder-instance-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
     }
   });
@@ -4577,6 +4592,11 @@ function renderGrid({ preserveScroll = true } = {}) {
   const folders = visibleFolderCards();
   if (hasSelectedFolderCards()) {
     const visibleKeys = subfoldersCollapsed ? new Set() : new Set(folders.map(entry => normalizeFolderCardSelection(entry.key || entry.folder?.id)).filter(Boolean));
+    for (const pending of pendingFolderMoves) {
+      if (!pending.confirmed) {
+        for (const movingId of pending.move?.ids || []) visibleKeys.add(movingId);
+      }
+    }
     const pruned = pruneFolderCardSelection(state.selectedFolderCards, state.folderCardAnchor, visibleKeys);
     if (pruned.changed) {
       state.selectedFolderCards = pruned.selected;
@@ -5820,6 +5840,7 @@ const folderMoveView = {
     if (!entry) return;
     entry.confirmed = true;
     if (folderMoveBase && folderMoveLanded(folderMoveBase, entry.move)) this.drop(entry);
+    else renderReconciledLibraryPanes();
   },
   revert(entry) {
     if (entry) this.drop(entry);
@@ -11856,6 +11877,7 @@ function folderCoverSnapshot(folders) {
 
 function showContextMenuAt(x, y, data) {
   state.contextMenu = { ...data, x, y, paneReveal: capturePaneReveal(data), folderShortcutScope: state.folderShortcuts,
+    folderShortcutSnapshot: state.folderShortcuts.snapshot,
     eagleCoverIds: Object.fromEntries(folderCoverSnapshot(state.library?.folders)),
     libraryPath: state.library?.path, coverRevisions: state.localFolderCovers.covers };
   const menu = $('#contextMenu');
@@ -12180,16 +12202,38 @@ function bindFolderShortcutPicker() {
   $('#folderShortcutPickerRetry').addEventListener('click', () => readFolderShortcuts(state.folderShortcuts));
 }
 
-async function removeFolderShortcuts(shortcutIdOrIds) {
+async function removeFolderShortcuts(shortcutIdOrIds, { expectedSnapshot = null } = {}) {
   const scope = state.folderShortcuts;
   if (!scope.snapshot) return false;
   const requested = Array.isArray(shortcutIdOrIds) ? shortcutIdOrIds : [shortcutIdOrIds];
-  const shortcutIds = [...new Set(requested)].filter(id => shortcutRecord(id));
-  if (!shortcutIds.length) return false;
+  const unique = [...new Set(requested)].filter(Boolean);
+  if (!unique.length) return false;
+  let shortcutIds;
+  let payload;
+  if (expectedSnapshot) {
+    const recordsById = new Map((expectedSnapshot.shortcuts || []).map(record => [record.id, record]));
+    const expectedRecords = unique.map(id => recordsById.get(id)).filter(Boolean);
+    if (expectedRecords.length !== unique.length) {
+      await readFolderShortcuts(scope);
+      toast('快捷方式已在其他窗口更新，请重试');
+      return false;
+    }
+    shortcutIds = unique;
+    payload = {
+      libraryPath: scope.libraryPath,
+      expectedRecords: expectedRecords.map(record => ({
+        id: record.id,
+        modifiedRevision: record.modifiedRevision,
+        parentId: record.parentId
+      }))
+    };
+  } else {
+    shortcutIds = unique.filter(id => shortcutRecord(id));
+    if (!shortcutIds.length) return false;
+    payload = { libraryPath: scope.libraryPath, revision: scope.snapshot.revision, shortcutIds };
+  }
   try {
-    const result = await window.eagleMV.removeFolderShortcuts({
-      libraryPath: scope.libraryPath, revision: scope.snapshot.revision, shortcutIds
-    });
+    const result = await window.eagleMV.removeFolderShortcuts(payload);
     if (scope !== state.folderShortcuts) return false;
     acceptFolderShortcuts(result);
     toast(result.conflict ? '快捷方式已在其他窗口更新，请重试'
@@ -12216,6 +12260,11 @@ function selectedSidebarShortcutSources() {
 
 function copySelectedFolderShortcut(event) {
   if (!window.eagleMV.copyFolderShortcutClipboard) return;
+  const focusedPaneId = document.activeElement?.closest?.('.content-pane .folder-card[data-folder-instance-key]')
+    ?.closest?.('.content-pane')?.dataset?.paneId;
+  if (typeof activatePane === 'function' && focusedPaneId && focusedPaneId !== state.activePaneId && !activatePane(focusedPaneId)) {
+    return;
+  }
   const focus = document.activeElement;
   const row = focus?.closest?.('#folderTree [data-folder-instance-key]');
   const selected = selectedSidebarShortcutSources();
@@ -12577,7 +12626,9 @@ async function executeContextAction(action, payload) {
     return openFolderShortcutPicker(action === 'create-folder-shortcut', payload.folderIds || payload.folderId, data);
   }
   if ((action === 'remove-folder-shortcut' || action === 'remove-folder-shortcuts') && data.folderShortcutScope === state.folderShortcuts) {
-    return removeFolderShortcuts(payload.shortcutIds || payload.shortcutId);
+    return removeFolderShortcuts(payload.shortcutIds || payload.shortcutId, {
+      expectedSnapshot: data.folderShortcutSnapshot || null
+    });
   }
   if (action === 'cleanup-folder-shortcuts') return cleanupBrokenFolderShortcuts(data.folderShortcutScope);
   if (action === 'locate-shortcut-target') {
@@ -12703,12 +12754,22 @@ function runMenuCommand(payload = {}) {
   const report = error => toast(`操作失败：${error.message}`, 4000);
   // Like Eagle's modal, the 添加至文件夹 dialog takes no menu commands.
   if (addToFolderOpen()) return;
+  const focusedCardPaneId = typeof document !== 'undefined'
+    ? document.activeElement?.closest?.('.content-pane .folder-card[data-folder-instance-key]')
+      ?.closest?.('.content-pane')?.dataset?.paneId
+    : null;
+  if (typeof activatePane === 'function' && ['copy-items', 'move-current-folder', 'trash'].includes(command)
+    && focusedCardPaneId && focusedCardPaneId !== state.activePaneId && !activatePane(focusedCardPaneId)) {
+    return;
+  }
+  const commandSelectedIds = selectedActionIds();
+  const commandActiveItemId = previewOpen && state.previewId ? state.previewId : commandSelectedIds[0];
   switch (command) {
     case 'switch-library': return openLibraryPopover();
     case 'new-menu': $('#newButton')?.click(); return;
     case 'import-folders': importFolders(); return;
     case 'export':
-      if (hasCapability('export') && selectedIds.length) exportItems(selectedIds).catch(report);
+      if (hasCapability('export') && commandSelectedIds.length) exportItems(commandSelectedIds).catch(report);
       return;
     case 'copy-items': {
       if (window.eagleMVMenuFocus().nativeCopy || blockingSurfaceOpen()) return;
@@ -12749,6 +12810,22 @@ function runMenuCommand(payload = {}) {
         }
         return;
       }
+      if (!cardKeys.length) {
+        const sidebarKeys = selectedSidebarShortcutSources();
+        if (sidebarKeys.length > 1 || selectionHasShortcuts(sidebarKeys)) {
+          const { kind, realIds } = classifyFolderSelection(sidebarKeys, {
+            shortcutIdOf: shortcutIdForCard,
+            realFolderIdOf: realFolderIdForCard
+          });
+          if (kind === 'real' && realIds.length && window.eagleMV.moveFolder) {
+            if (realIds.length > 1) selectedFeatureUI().moveFolders(realIds);
+            else selectedFeatureUI().moveFolder(realIds[0]);
+          } else {
+            toast('选中内容包含快捷方式。请分别选择文件夹，或单独移动快捷方式。');
+          }
+          return;
+        }
+      }
       const folderId = state.selectedFolderCard ? realFolderIdForCard(state.selectedFolderCard)
         : (state.currentView.kind === 'folder' ? state.currentView.id : null);
       if (folderId && window.eagleMV.moveFolder) selectedFeatureUI().moveFolder(folderId);
@@ -12761,7 +12838,7 @@ function runMenuCommand(payload = {}) {
       return;
     case 'trash':
       if (previewOpen || isEditableElement()) return;
-      if (!shortcutForRemoval() && selectedIds.length) setTrash(selectedIds, true);
+      if (!shortcutForRemoval() && commandSelectedIds.length) setTrash(commandSelectedIds, true);
       else if (!previewOpen) requestFolderRemovalShortcut();
       return;
     case 'search': $('#searchInput').focus(); return;
@@ -13348,11 +13425,19 @@ function thumbnailFeatureUI() {
 function selectedFeatureUI() {
   selectedFeatureController ||= window.createSelectedFeatureUI({
     api: window.eagleMV,
-    context: () => ({ libraryPath: state.library?.path, folders: state.library?.folders || [], connected: state.connected,
+    context: () => {
+      const sidebarKeys = selectedSidebarShortcutSources();
+      const folderSelection = sidebarKeys.length
+        ? classifyFolderSelection(sidebarKeys, {
+          shortcutIdOf: shortcutIdForCard,
+          realFolderIdOf: realFolderIdForCard
+        }).realIds
+        : (state.currentView.kind === 'folder' ? [state.currentView.id] : []);
+      return { libraryPath: state.library?.path, folders: state.library?.folders || [], connected: state.connected,
       folderOrder: (parentId, folders) => window.EagleMVManualOrder.sort(folders || [], treeFolderOrder(parentId)),
       // The sidebar's selected folders: Eagle drags them all when one is dragged.
-      folderSelection: viewFolderSelection() || (state.currentView.kind === 'folder' ? [state.currentView.id] : []),
-      mixedFolderSelection: selectionHasShortcuts(state.currentView.selectedFolderInstances),
+      folderSelection,
+      mixedFolderSelection: selectionHasShortcuts(sidebarKeys),
       gridFolderSelection: sourceNode => {
         const paneId = sourceNode?.closest('.content-pane')?.dataset.paneId || state.activePaneId;
         const pane = paneById(paneId);
@@ -13380,6 +13465,13 @@ function selectedFeatureUI() {
           realFolderIdOf: realFolderIdForCard
         }).kind === 'mixed';
       },
+      realCardEdgeReason: node => {
+        const paneId = node?.closest?.('.content-pane')?.dataset.paneId;
+        if (!paneId) return '';
+        if (withActivePane(paneId, folderCardsSorted)) return '网格已按当前排序显示，请拖到文件夹中心，或在侧栏调整顺序';
+        if (withActivePane(paneId, folderSearchActive)) return '搜索结果中无法调整文件夹顺序';
+        return '';
+      },
       folderDropTargetId,
       folderDropReason: node => folderShortcutModel().status.get(node.dataset.shortcutId)?.reason,
       folderDropTrail: node => node.dataset.shortcutTrail ? descriptorFromTarget(node).shortcutTrail : undefined,
@@ -13402,7 +13494,8 @@ function selectedFeatureUI() {
       folderId: state.currentView.kind === 'folder' ? state.currentView.id : null,
       // A getter: a drag asks for the context on every dragover, and a ⌘A
       // selection can hold tens of thousands of ids.
-      paneId: state.activePaneId, get ids() { return [...state.selected]; } }),
+      paneId: state.activePaneId, get ids() { return [...state.selected]; } };
+    },
     canStart: () => state.connected && confirmDiscardChanges(),
     // After a folder move the move's own snapshot reloads what it affects.
     refresh: ({ afterFolderMove = false } = {}) => (afterFolderMove ? undefined : refreshAllPanes({ reset: true, preserveScroll: true })),
@@ -13579,7 +13672,8 @@ function shortcutForRemoval() {
     if (sids.length !== cardKeys.length) return null;
     return sids.length === 1 ? sids[0] : [...new Set(sids)];
   }
-  if (sidebarKeys.length > 1 || sidebarBroken.length) {
+  const treeFocused = Boolean(document.activeElement?.closest?.('#folderTree'));
+  if ((sidebarKeys.length > 1 || sidebarBroken.length) && (treeFocused || !state.selected?.size)) {
     const sids = sidebarKeys.map(shortcutIdForCard).filter(Boolean);
     if (sids.length === sidebarKeys.length && sids.length) return sids.length === 1 ? sids[0] : [...new Set(sids)];
   }
@@ -13587,6 +13681,11 @@ function shortcutForRemoval() {
 }
 
 function requestFolderRemovalShortcut() {
+  const focusedPaneId = document.activeElement?.closest?.('.content-pane .folder-card[data-folder-instance-key]')
+    ?.closest?.('.content-pane')?.dataset?.paneId;
+  if (typeof activatePane === 'function' && focusedPaneId && focusedPaneId !== state.activePaneId && !activatePane(focusedPaneId)) {
+    return true;
+  }
   const shortcutTarget = shortcutForRemoval();
   if (shortcutTarget) {
     removeFolderShortcuts(shortcutTarget);
@@ -13999,27 +14098,48 @@ async function removeFoldersById(folderIds = [], { paneId = state.activePaneId, 
   setTimeout(() => { for (const id of removed) if (state.folderRemovalRedirects.get(id)?.kind === 'all') state.folderRemovalRedirects.delete(id); }, 15000);
   let done = 0;
   let firstError = null;
+  const confirmedRemoved = new Set();
   try {
     for (const folder of folders) {
+      const folderSubtree = [...subtreeFolderIds(folder)];
       try {
         const result = await window.eagleMV.removeFolder({ id: folder.id, baseName: folder.name, isDeleteImages: choice.isDeleteImages, libraryPath });
-        if (result?.ok) done += 1;
-        else firstError ||= new Error(result?.conflict ? `“${folder.name}”已在别处改名` : `“${folder.name}”已不存在`);
+        if (result?.ok) {
+          done += 1;
+          for (const id of folderSubtree) confirmedRemoved.add(id);
+        } else {
+          for (const id of folderSubtree) {
+            if (state.folderRemovalRedirects.get(id)?.kind === 'all') state.folderRemovalRedirects.delete(id);
+          }
+          firstError ||= new Error(result?.conflict ? `“${folder.name}”已在别处改名` : `“${folder.name}”已不存在`);
+        }
       } catch (error) {
+        for (const id of folderSubtree) {
+          if (state.folderRemovalRedirects.get(id)?.kind === 'all') state.folderRemovalRedirects.delete(id);
+        }
         firstError ||= error;
         if (error.uncertain) break;
       }
     }
+    for (const folder of folders) {
+      if (!confirmedRemoved.has(folder.id)) {
+        for (const id of subtreeFolderIds(folder)) {
+          if (state.folderRemovalRedirects.get(id)?.kind === 'all') state.folderRemovalRedirects.delete(id);
+        }
+      }
+    }
     for (const pane of state.panes) {
       for (const cardKey of [...(pane.selectedFolderCards || [])]) {
-        if (removed.has(realFolderIdForCard(cardKey))) pane.selectedFolderCards.delete(cardKey);
+        if (confirmedRemoved.has(realFolderIdForCard(cardKey))) pane.selectedFolderCards.delete(cardKey);
       }
       if (pane.folderCardAnchor && !pane.selectedFolderCards?.has(pane.folderCardAnchor)) {
         pane.folderCardAnchor = [...(pane.selectedFolderCards || [])][0] || null;
       }
     }
     for (const pane of canonicalPanes) {
-      if (!pane.currentView.shortcutTrail) withActivePane(pane.id, () => navigate({ kind: 'all' }, { skipDiscard: true }));
+      const affected = confirmedRemoved.has(pane.currentView.id)
+        || (viewFolderSelection(pane.currentView) || []).some(id => confirmedRemoved.has(id));
+      if (affected && !pane.currentView.shortcutTrail) withActivePane(pane.id, () => navigate({ kind: 'all' }, { skipDiscard: true }));
     }
     if (!state.selected.size) renderInspector();
     renderGrid({ preserveScroll: true });
@@ -14139,6 +14259,11 @@ function requestRenameSelection() {
   const editable = isEditableElement();
   const previewOpen = !$('#previewModal').classList.contains('hidden');
   if (editable || previewOpen) return Promise.resolve(false);
+  const focusedPaneId = document.activeElement?.closest?.('.content-pane .folder-card[data-folder-instance-key]')
+    ?.closest?.('.content-pane')?.dataset?.paneId;
+  if (typeof activatePane === 'function' && focusedPaneId && focusedPaneId !== state.activePaneId && !activatePane(focusedPaneId)) {
+    return Promise.resolve(false);
+  }
   return renameSelection();
 }
 
@@ -17286,7 +17411,7 @@ function bindEvents() {
       const paneId = focusedContextCard?.closest('.content-pane')?.dataset.paneId || state.activePaneId;
       if (focusedContextCard && activatePane(paneId)) {
         const key = focusedContextCard.dataset.folderInstanceKey;
-        if (!isFolderCardSelected(key) && !selectFolderCard(key)) return;
+        if (!isFolderCardSelected(key) && !selectFolderCard(key, false, false, { focus: false })) return;
         const rect = focusedContextCard.getBoundingClientRect();
         event.preventDefault();
         showContextMenuAt(rect.left, rect.bottom, { ...folderCardMenuData(focusedContextCard, paneId), keyboard: true });
@@ -17356,7 +17481,7 @@ function bindEvents() {
       }
     }
     const primaryKey = event.metaKey || event.ctrlKey;
-    const selectedIds = selectedActionIds();
+    let selectedIds = selectedActionIds();
     const activeItemId = previewOpen && state.previewId ? state.previewId : selectedIds[0];
     const deleteKey = event.key === 'Backspace' || event.key === 'Delete';
     if (!editable && hasCapability('finder') && primaryKey && !event.shiftKey && !event.altKey && event.key === 'Enter' && activeItemId) {
@@ -17410,17 +17535,27 @@ function bindEvents() {
       runUndo();
       return;
     }
-    if (!editable && !previewOpen && !event.shiftKey && !event.altKey
-      && (primaryKey ? deleteKey : event.key === 'Delete')
-      && shortcutForRemoval()) {
-      event.preventDefault();
-      if (!event.repeat) requestFolderRemovalShortcut();
-      return;
-    }
-    if (!editable && !previewOpen && primaryKey && !event.shiftKey && !event.altKey && deleteKey && selectedIds.length) {
-      event.preventDefault();
-      setTrash(selectedIds, true);
-      return;
+    if (!editable && !previewOpen && ((primaryKey && !event.shiftKey && !event.altKey && deleteKey)
+      || (!primaryKey && !event.shiftKey && !event.altKey && event.key === 'Delete'))) {
+      const focusedPaneId = document.activeElement?.closest?.('.content-pane .folder-card[data-folder-instance-key]')
+        ?.closest?.('.content-pane')?.dataset?.paneId;
+      if (focusedPaneId && focusedPaneId !== state.activePaneId) {
+        if (!activatePane(focusedPaneId)) {
+          event.preventDefault();
+          return;
+        }
+        selectedIds = selectedActionIds();
+      }
+      if (shortcutForRemoval()) {
+        event.preventDefault();
+        if (!event.repeat) requestFolderRemovalShortcut();
+        return;
+      }
+      if (primaryKey && selectedIds.length) {
+        event.preventDefault();
+        setTrash(selectedIds, true);
+        return;
+      }
     }
     if (!editable && !previewOpen && primaryKey && !event.shiftKey && !event.altKey && deleteKey && !event.repeat && requestFolderRemovalShortcut()) {
       event.preventDefault();
@@ -17493,12 +17628,20 @@ function bindEvents() {
     // a button that merely kept focus after a mouse click does not count, so
     // Space after clicking a toolbar button still opens or closes the preview.
     const keyboardControl = Boolean(event.target?.closest?.(KEYBOARD_ACTIVATED_CONTROLS) && event.target.matches?.(':focus-visible'));
-    if (!editable && !keyboardControl && !previewOpen && !primaryKey && !event.shiftKey && !event.altKey && event.key === 'Enter' && state.selectedFolderCard) { event.preventDefault(); enterFolderFromGrid(state.selectedFolderCard); }
-    else if (!editable && !keyboardControl && !previewOpen && !primaryKey && !event.shiftKey && !event.altKey && event.key === 'Enter' && state.selected.size === 1) {
-      event.preventDefault();
-      const id = [...state.selected][0];
-      openPreview(id);
-      syncSiblingPreviewOpen(id);
+    if (!editable && !keyboardControl && !previewOpen && !primaryKey && !event.shiftKey && !event.altKey && event.key === 'Enter') {
+      const focusedCard = document.activeElement?.closest?.('.content-pane .folder-card[data-folder-instance-key], .content-pane .item-card');
+      const focusedPaneId = focusedCard?.closest?.('.content-pane')?.dataset?.paneId;
+      if (focusedPaneId && focusedPaneId !== state.activePaneId && !activatePane(focusedPaneId)) {
+        event.preventDefault();
+        return;
+      }
+      if (state.selectedFolderCard) { event.preventDefault(); enterFolderFromGrid(state.selectedFolderCard); }
+      else if (state.selected.size === 1) {
+        event.preventDefault();
+        const id = [...state.selected][0];
+        openPreview(id);
+        syncSiblingPreviewOpen(id);
+      }
     }
     if (!editable && previewOpen && !primaryKey && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 's') {
       event.preventDefault();
@@ -17545,12 +17688,18 @@ function bindEvents() {
     // In the preview ⌘C copies the item on screen, like ⌘⌥C and ⌘Enter do:
     // Eagle's preview moves the selection along as it pages, so its ⌘C
     // always means the viewed item (B3-01).
-    const copyIds = selectedActionIds({ includePreview: previewOpen });
     if (!editable && !event.defaultPrevented && !event.isComposing && event.keyCode !== 229 && primaryKey
       && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'c') {
       // On macOS the application menu owns physical ⌘C; synthetic keydown
       // events (tests) do not hit NSMenu, while trusted ones must not double-run.
       if ((window.eagleMV.platform === 'darwin' && event.metaKey && !event.ctrlKey && event.isTrusted) || workspaceTextSelected()) return;
+      const focusedCopyPaneId = document.activeElement?.closest?.('.content-pane .folder-card[data-folder-instance-key]')
+        ?.closest?.('.content-pane')?.dataset?.paneId;
+      if (focusedCopyPaneId && focusedCopyPaneId !== state.activePaneId && !activatePane(focusedCopyPaneId)) {
+        event.preventDefault();
+        return;
+      }
+      const copyIds = selectedActionIds({ includePreview: previewOpen });
       if (copyIds.length && hasCapability('clipboardFiles')) {
         event.preventDefault();
         copySelectedFiles(copyIds).catch(error => toast(`复制失败：${error.message}`, 4000));

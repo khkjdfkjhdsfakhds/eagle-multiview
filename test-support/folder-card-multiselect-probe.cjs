@@ -282,6 +282,9 @@ const snapshot = win => page(win, lib => window.eagleMV.getFolderShortcuts({ lib
   await host.hub.connect({ notify: true });
   const win = host.createWindow();
   await ready(win);
+  const win2 = host.createWindow();
+  await until('win2 ready', () => page(win2, () => Boolean(
+    document.querySelector('#folderTree [data-folder-node-id="box"]') && state.folderShortcuts.snapshot)), 12000);
   await until('shortcuts loaded', () => page(win, () => Boolean(state.folderShortcuts.snapshot)));
   await page(win, () => navigate({ kind: 'folder', id: 'box' }));
   await until('box rendered', () => page(win, () => state.currentView.id === 'box' && Boolean(document.querySelector('#itemGrid .folder-card[data-folder-node-id="f1"]'))));
@@ -477,14 +480,29 @@ const snapshot = win => page(win, lib => window.eagleMV.getFolderShortcuts({ lib
       throw new Error('right-clicking selected card did not open folder-cards menu');
     }
     hideContextMenu();
-    f1.focus();
-    f1.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }));
+    // Unselected focused card + Shift+F10 keeps focus inside context menu across animation frames
+    f4.focus();
+    f4.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }));
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
     const rows = [...document.querySelectorAll('#contextMenu [data-context-action]:not(.disabled)')];
-    if (state.contextMenu.kind !== 'folder-cards' || rows.length < 2 || document.activeElement !== rows[0]) {
-      throw new Error('keyboard Shift+F10 did not focus first multi-folder menu item');
+    if (state.contextMenu.kind !== 'folder' || !state.selectedFolderCards.has('f4') || rows.length < 2 || document.activeElement !== rows[0]) {
+      throw new Error('keyboard Shift+F10 on unselected card lost focus across frames');
     }
     rows[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
-    if (document.activeElement !== rows[1]) throw new Error('ArrowDown did not advance focus in folder-cards menu');
+    if (document.activeElement !== rows[1]) throw new Error('ArrowDown did not advance focus in folder menu');
+    hideContextMenu();
+    // Selected card keyboard Shift+F10 -> multi-folder menu
+    f1.click();
+    f3.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }));
+    f1.focus();
+    f1.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }));
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const multiRows = [...document.querySelectorAll('#contextMenu [data-context-action]:not(.disabled)')];
+    if (state.contextMenu.kind !== 'folder-cards' || multiRows.length < 2 || document.activeElement !== multiRows[0]) {
+      throw new Error('keyboard Shift+F10 did not focus first multi-folder menu item');
+    }
+    multiRows[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    if (document.activeElement !== multiRows[1]) throw new Error('ArrowDown did not advance focus in folder-cards menu');
     hideContextMenu();
   });
   const compactWeb = await startCompactWeb();
@@ -499,15 +517,17 @@ const snapshot = win => page(win, lib => window.eagleMV.getFolderShortcuts({ lib
     if (!document.querySelector('#selectionBar').classList.contains('hidden')) {
       throw new Error('compact selection bar appeared unexpectedly for single folder card');
     }
-    f3.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }));
+    // Touch long-press adds second folder card cleanly without needing modifier keys
+    triggerTouchLongPress(f3, state.activePaneId, { x: 100, y: 120 });
+    if (state.selectedFolderCards.size !== 2) throw new Error('touch long-press did not add second folder card');
   });
   await until('compact selection bar visible for multi-folder', () => page(compactWeb, () => (
     !document.querySelector('#selectionBar').classList.contains('hidden')
       && document.querySelector('#selectionBarTitle').textContent.includes('已选 2 个文件夹')
   )));
   await page(compactWeb, () => {
-    document.querySelector('#clearSelectionButton').click();
-    if (state.selectedFolderCards.size !== 0) throw new Error('clearSelectionButton did not clear folders');
+    document.querySelector('#selectionBarClear').click();
+    if (state.selectedFolderCards.size !== 0) throw new Error('selectionBarClear did not clear folders');
   });
   phases.push('inspector and compact bar');
 
@@ -643,7 +663,13 @@ const snapshot = win => page(win, lib => window.eagleMV.getFolderShortcuts({ lib
   ) && page(win, () => state.currentView.id === 'dest' && !state.selectedFolderCards.size));
   phases.push('real batch menus and drag');
 
-  // 6. Pure shortcut multi-select in grid (active + broken -> batch remove; 2 active -> drag move together)
+  // 6. Pure shortcut multi-select in grid (active + broken -> batch remove; 2 active -> drag move together + live broadcast to win2 & LAN web)
+  await page(win2, () => navigate({ kind: 'folder', id: 'dest' }));
+  await page(compactWeb, () => navigate({ kind: 'folder', id: 'dest' }));
+  await until('win2 and compactWeb open dest before broadcast', async () => (
+    await page(win2, () => state.currentView.id === 'dest')
+      && await page(compactWeb, () => state.currentView.id === 'dest')
+  ));
   await page(win, () => navigate({ kind: 'folder', id: 'box' }));
   await until('in box with 2 active shortcuts + 1 broken', () => page(win, sid => Boolean(
     document.querySelector(`.folder-card[data-shortcut-id="${sid}"]`)
@@ -666,8 +692,9 @@ const snapshot = win => page(win, lib => window.eagleMV.getFolderShortcuts({ lib
     destRow.dispatchEvent(new DragEvent('dragover', pt));
     destRow.dispatchEvent(new DragEvent('drop', pt));
   });
-  await until('both active shortcuts moved together into dest', async () => (
-    (await snapshot(win)).shortcuts.filter(s => s.parentId === 'dest' && ['src1', 'src2'].includes(s.targetFolderId)).length === 2
+  await until('both active shortcuts moved together into dest and synced live to win2 & LAN web', async () => (
+    (await page(win2, () => document.querySelectorAll('#itemGrid .folder-card[data-shortcut-id]:not(.folder-shortcut-unavailable)').length === 2))
+      && (await page(compactWeb, () => document.querySelectorAll('#itemGrid .folder-card[data-shortcut-id]:not(.folder-shortcut-unavailable)').length === 2))
   ));
 
   // Batch remove active shortcuts in dest + broken shortcut in box via Delete/Cmd+Backspace
@@ -816,10 +843,15 @@ const snapshot = win => page(win, lib => window.eagleMV.getFolderShortcuts({ lib
     brokenRow('goneSide2').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }));
     const rows = [brokenRow('goneSide1'), brokenRow('goneSide2')];
     if (!rows.every(r => r.classList.contains('active'))) throw new Error('broken sidebar rows not highlighted active');
-    // Mixing with real folder box shows mixed notice, then Cmd-toggling box back leaves pure broken shortcuts
+    // Mixing with real folder box blocks drag & move-current-folder & Cmd+R; then toggling box back leaves pure broken shortcuts
     const boxBtn = () => document.querySelector('#folderTree .folder-row[data-folder-node-id="box"]');
     boxBtn().dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }));
     document.body.focus();
+    const mixedDt = new DataTransfer();
+    boxBtn().dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: mixedDt }));
+    if (mixedDt.types.length > 0) throw new Error('mixed sidebar real+broken drag leaked payload');
+    runMenuCommand({ command: 'move-current-folder' });
+    if (document.querySelector('.feature-dialog[open]')) throw new Error('mixed sidebar move-current-folder opened move dialog');
     // Cmd+R while mixed must NOT open rename dialog
     renameSelection();
     if (document.querySelector('dialog[open]')) throw new Error('mixed sidebar Cmd+R opened rename dialog');
@@ -851,12 +883,15 @@ const snapshot = win => page(win, lib => window.eagleMV.getFolderShortcuts({ lib
 
   // 9. Multi-pane isolation & remote deletion pruning (keep surviving 2 of 3 selected cards)
   await page(win, () => {
-    renderPaneLayout('vertical2', { refresh: true });
     navigate({ kind: 'folder', id: 'remoteHolder' });
+    renderPaneLayout('vertical2', { refresh: true });
   });
   await until('both panes loaded and remoteHolder rendered', () => page(win, () => state.panes.length === 2
     && state.panes[0].currentView.id === 'remoteHolder'
-    && Boolean(paneQuery(state.panes[0].id, '.folder-card[data-folder-node-id="r1"]'))));
+    && state.panes[1].currentView.id === 'remoteHolder'
+    && Boolean(paneQuery(state.panes[0].id, '.folder-card[data-folder-node-id="r1"]'))
+    && Boolean(paneQuery(state.panes[1].id, '.folder-card[data-folder-node-id="r2"]'))));
+  clipboard.writeText('');
   await page(win, () => {
     const p1 = state.panes[0].id;
     const p2 = state.panes[1].id;
@@ -868,6 +903,24 @@ const snapshot = win => page(win, lib => window.eagleMV.getFolderShortcuts({ lib
     if (paneById(p1).selectedFolderCards.size !== 3 || paneById(p2).selectedFolderCards.size !== 0) {
       throw new Error('multi-pane selection leaked across panes');
     }
+    // Tab focus into pane 2 card while pane 1 is active: Cmd+C must activate pane 2 instead of copying pane 1
+    const c2InP2 = paneQuery(p2, '.folder-card[data-folder-node-id="r2"]');
+    paneById(p2).selectedFolderCards = new Set(['r2']);
+    c2InP2.focus();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', metaKey: true, bubbles: true, cancelable: true }));
+    if (state.activePaneId !== p2) throw new Error('Cmd+C on focused pane 2 card did not activate pane 2');
+  });
+  await until('Cmd+C on focused pane 2 copied r2 instead of pane 1 batch', async () => {
+    const clip = clipboard.readText();
+    if (!clip.startsWith('eaglemv-folder-shortcut:v1:')) return false;
+    const entry = await page(win, (lib, marker) => window.eagleMV.getFolderShortcutClipboard({ libraryPath: lib, marker }), libraryPath, clip);
+    return JSON.stringify(entry?.targetFolderIds) === '["r2"]';
+  });
+  await page(win, () => {
+    const p1 = state.panes[0].id;
+    const p2 = state.panes[1].id;
+    activatePane(p1);
+    paneById(p2).selectedFolderCards.clear();
   });
   // Remotely delete r2 in Eagle; push snapshot to hub and wait for poll to prune ONLY r2 in pane 0
   const r2Loc = locateFolder(stateData.folders, 'r2');
