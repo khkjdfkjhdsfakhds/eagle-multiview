@@ -2276,18 +2276,15 @@ function currentFolder() {
 // name thus shows the folder itself next to the items it holds.
 function searchedFolders(keyword) {
   const terms = keyword.split(/\s+/).filter(Boolean);
-  const kind = state.currentView.kind;
-  const scope = kind === 'folder' ? currentFolder()?.children || [] : state.library.folders || [];
-  const found = [];
-  const walk = (folders, parentId) => {
-    for (const folder of orderedTreeFolders(folders, parentId)) {
-      const name = String(folder.name || '').toLocaleLowerCase('zh-CN');
-      if (terms.every(term => name.includes(term))) found.push(folder);
-      if (folder.children?.length) walk(folder.children, folder.id);
-    }
+  const { kind, id, shortcutTrail } = state.currentView;
+  const model = folderShortcutModel();
+  const matches = folder => {
+    const name = String(folder.name || '').toLocaleLowerCase('zh-CN');
+    return terms.every(term => name.includes(term));
   };
-  walk(scope, kind === 'folder' ? state.currentView.id : null);
-  return found;
+  const found = Array.from(model.projectedEntries(kind === 'folder' ? id : null, shortcutTrail,
+    { children: orderedTreeEntries, matches }), ({ entry }) => ({ ...entry.folder, entry }));
+  return sortFolderCards(found).map(result => result.entry);
 }
 
 function folderSearchActive() {
@@ -2297,7 +2294,6 @@ function folderSearchActive() {
 
 function visibleChildFolders() {
   if (!state.library) return [];
-  if (folderSearchActive()) return sortFolderCards(searchedFolders(state.query.search.trim().toLocaleLowerCase('zh-CN')));
   let folders;
   // 最近使用 filters by the search box like every other folder list (B1-08).
   if (state.currentView.kind === 'recent') folders = state.recentFolders || [];
@@ -2313,10 +2309,17 @@ function visibleChildFolders() {
   return keyword ? folders.filter(folder => folder.name.toLocaleLowerCase('zh-CN').includes(keyword)) : folders;
 }
 
-function visibleFolderShortcuts() {
+function visibleFolderCards() {
+  if (folderSearchActive()) return searchedFolders(state.query.search.trim().toLocaleLowerCase('zh-CN'));
   const { kind, id } = state.currentView;
-  if (!['root', 'folder'].includes(kind) || viewFolderSelection() || state.query.search.trim()) return [];
-  return folderShortcutModel().shortcutEntries(kind === 'root' ? null : id, state.currentView.shortcutTrail);
+  const { shortcutTrail } = state.currentView;
+  const entries = shortcutTrail ? new Map(folderShortcutModel().entries(id, shortcutTrail)
+    .filter(entry => !entry.shortcut).map(entry => [entry.folder.id, entry])) : null;
+  const cards = visibleChildFolders().map(folder => entries?.get(folder.id) || { folder });
+  if (['root', 'folder'].includes(kind) && !viewFolderSelection()) {
+    cards.push(...folderShortcutModel().shortcutEntries(kind === 'root' ? null : id, shortcutTrail));
+  }
+  return cards;
 }
 
 // 顺序应用到文件夹: the cards follow the pane's sort where folders have the
@@ -2456,7 +2459,7 @@ let filterFacets = { key: '', data: null, pending: false };
 function filterFacetsQuery() {
   const pane = activePane();
   if (!pane || !state.library || ['trash', 'tags', 'recent', 'random'].includes(pane.currentView?.kind)) return null;
-  return paneItemQuery({ ...pane, query: createQuery() }, pane.currentView);
+  return paneItemQuery({ ...pane, query: createQuery() }, pane.currentView, pane.query.search);
 }
 
 function ensureFilterFacets() {
@@ -2464,12 +2467,15 @@ function ensureFilterFacets() {
   const query = filterFacetsQuery();
   const key = query ? `${state.library?.path}|${categoryStatsRevision}|${JSON.stringify(query)}` : '';
   if (key === filterFacets.key) return;
-  filterFacets = { key, data: null, pending: Boolean(query) };
+  const request = { key, data: null, pending: Boolean(query) };
+  filterFacets = request;
   if (!query) return;
   window.eagleMV.viewFacets(query)
-    .then(data => { if (filterFacets.key === key) filterFacets = { key, data: data || null, pending: false }; },
-      () => { if (filterFacets.key === key) filterFacets = { key, data: null, pending: false }; })
-    .finally(() => { if (filterFacets.key === key) renderFilterLists(); });
+    .then(data => { request.data = data || null; }, () => {})
+    .finally(() => {
+      request.pending = false;
+      if (filterFacets === request) renderFilterLists();
+    });
 }
 
 function renderFilterLogic() {
@@ -3270,11 +3276,14 @@ const selectionReconciles = new Map();
 function reconcileSelectionWithView(pane) {
   if (selectionReconciles.has(pane.id)) return selectionReconciles.get(pane.id);
   const viewKey = descriptorKey(pane.currentView);
+  const query = paneViewIdsQuery(pane);
+  const queryKey = JSON.stringify(query);
   const job = (async () => {
     await Promise.resolve();
     const before = new Set(pane.selected);
-    const ids = await window.eagleMV.viewIds?.(paneViewIdsQuery(pane)).catch(() => null);
-    if (!ids || paneById(pane.id) !== pane || descriptorKey(pane.currentView) !== viewKey || !sameSelection(pane, before)) return;
+    const ids = await window.eagleMV.viewIds?.(query).catch(() => null);
+    if (!ids || paneById(pane.id) !== pane || descriptorKey(pane.currentView) !== viewKey
+      || JSON.stringify(paneViewIdsQuery(pane)) !== queryKey || !sameSelection(pane, before)) return;
     const inView = new Set(ids);
     const next = new Set([...pane.selected].filter(id => inView.has(id) || pane.itemMap?.has(id)));
     if (next.size === pane.selected.size) return;
@@ -3296,12 +3305,16 @@ function reconcileSelectionWithView(pane) {
 async function selectRestOfView(pane) {
   const paneId = pane.id;
   const viewKey = descriptorKey(pane.currentView);
+  const query = paneViewIdsQuery(pane);
+  const queryKey = JSON.stringify(query);
+  const stillCurrent = () => paneById(paneId) === pane && descriptorKey(pane.currentView) === viewKey
+    && JSON.stringify(paneViewIdsQuery(pane)) === queryKey;
   const chosen = new Set(pane.selected);
   if (pane.items.length < SORT_FETCH_CAP) {
     toast('正在载入当前视图的全部素材以便全选…', 2400);
     await refresh({ paneId, reset: true, preserveScroll: true, minimumCount: SORT_FETCH_CAP });
     // Picked something else, or left the view, while it loaded: leave it be.
-    if (paneById(paneId) !== pane || descriptorKey(pane.currentView) !== viewKey
+    if (!stillCurrent()
       || !sameSelection(pane, new Set([...chosen].filter(id => pane.itemMap.has(id))))) return;
     pane.selected = new Set(pane.items.map(item => item.id));
     if (state.activePaneId === paneId) {
@@ -3311,8 +3324,8 @@ async function selectRestOfView(pane) {
   }
   if (pane.hasMore) {
     const loaded = new Set(pane.selected);
-    const ids = window.eagleMV.viewIds ? await window.eagleMV.viewIds(paneViewIdsQuery(pane)) : null;
-    if (paneById(paneId) !== pane || descriptorKey(pane.currentView) !== viewKey || !sameSelection(pane, loaded)) return;
+    const ids = window.eagleMV.viewIds ? await window.eagleMV.viewIds(query) : null;
+    if (!stillCurrent() || !sameSelection(pane, loaded)) return;
     if (!ids) {
       toast(`已全选前 ${pane.selected.size.toLocaleString()} 个素材（当前视图共 ${Number(pane.total || 0).toLocaleString()} 个），超出部分请分批操作`, 5200);
       return;
@@ -3635,9 +3648,11 @@ function folderShortcutBadge() {
   return '<svg class="folder-shortcut-badge" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6.5 3 2.5 7l4 4M3 7h6a4 4 0 0 1 4 4v2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 }
 
-function folderShortcutCardMarkup({ shortcut: record, key, view }) {
+function folderShortcutCardMarkup({ shortcut: record, key, view }, searched = false) {
   const { target, active, name, reason, title } = shortcutPresentation(record);
-  return `<article class="folder-card ${state.selectedFolderCard === key ? 'selected' : ''} ${active ? '' : 'folder-shortcut-unavailable'}" data-open-folder="${escapeHTML(key)}" ${shortcutAttributes(record, key, title)}${folderTrailAttribute(view)} tabindex="0" aria-label="${escapeHTML(title)}">
+  const placement = searched && view ? folderShortcutModel().resolveTrail(view).entries.map(entry => entry.folder.name).join(' / ') : '';
+  const label = placement ? `${placement} · ${title}` : title;
+  return `<article class="folder-card ${state.selectedFolderCard === key ? 'selected' : ''} ${active ? '' : 'folder-shortcut-unavailable'}" data-open-folder="${escapeHTML(key)}" ${shortcutAttributes(record, key, label)}${folderTrailAttribute(view)} tabindex="0" aria-label="${escapeHTML(label)}">
     <div class="folder-thumbnail">
       <span class="folder-sheet folder-sheet-back" aria-hidden="true"></span>
       <span class="folder-sheet folder-sheet-middle" aria-hidden="true"></span>
@@ -4412,14 +4427,13 @@ function renderGrid({ preserveScroll = true } = {}) {
   // finishes; the virtual grid only ever paints the rows near the viewport,
   // so it shows every loaded item (perf item 13).
   const items = state.sort === 'manual' && !virtualGridEnabled ? orderedItems.slice(0, activePane()?.manualRenderLimit || SORT_FETCH_CAP) : orderedItems;
-  const folders = visibleChildFolders();
-  const shortcuts = visibleFolderShortcuts();
+  const folders = visibleFolderCards();
   const selectedShortcutId = shortcutIdForCard(state.selectedFolderCard);
-  if (selectedShortcutId && !shortcuts.some(entry => entry.key === state.selectedFolderCard)) {
+  if (selectedShortcutId && !folders.some(entry => entry.key === state.selectedFolderCard)) {
     state.selectedFolderCard = null;
     if (!renderingBackgroundPane() && !state.selected.size) renderInspector();
   }
-  const folderCount = folders.length + shortcuts.length;
+  const folderCount = folders.length;
   const emptyState = $('#emptyState');
   emptyState.style.display = '';
   const [emptyTitle, emptyText] = state.errorMessage ? ['当前栏读取失败', state.errorMessage] : emptyStateCopy();
@@ -4431,9 +4445,9 @@ function renderGrid({ preserveScroll = true } = {}) {
   const searchedFolderCards = folderSearchActive();
   const folderSection = folderCount
     ? `<button type="button" class="grid-section-heading grid-section-toggle" data-toggle-subfolders aria-expanded="${subfoldersCollapsed ? 'false' : 'true'}" title="${subfoldersCollapsed ? '展开' : '收起'}${searchedFolderCards ? '文件夹' : '子文件夹'}"><span>${uiIcon('chevronRight', 'grid-section-chevron')}${searchedFolderCards ? '文件夹' : '子文件夹'}</span><span>${folderCount.toLocaleString()}</span></button>`
-      + (subfoldersCollapsed ? '' : `<div class="folder-grid">${folders.map(folder => folderCardMarkup(folder, {
-        path: searchedFolderCards, entry: projectedFolderCard(folder.id, searchedFolderCards)
-      })).join('')}${shortcuts.map(folderShortcutCardMarkup).join('')}</div>`)
+      + (subfoldersCollapsed ? '' : `<div class="folder-grid">${folders.map(entry => entry.shortcut
+        ? folderShortcutCardMarkup(entry, searchedFolderCards)
+        : folderCardMarkup(entry.folder, { path: searchedFolderCards, entry })).join('')}</div>`)
     : '';
   // Every layout carries its own class (including the default) so the CSS can
   // target one mode instead of excluding all the others.
@@ -4518,16 +4532,6 @@ function applyCardDisplayClasses() {
   scheduleWaterfallRelayout();
 }
 
-function projectedFolderCard(id, searched) {
-  const { shortcutTrail, id: parentId } = state.currentView;
-  if (!shortcutTrail) return null;
-  const realPath = searched ? folderShortcutModel().path(id) : [];
-  const parentIndex = realPath.findIndex(folder => folder.id === parentId);
-  const children = searched && parentIndex >= 0 ? realPath.slice(parentIndex + 1).map(folder => folder.id) : [id];
-  const trail = [...shortcutTrail, ...children.map(folderId => ({ type: 'folder', id: folderId }))];
-  return { key: trailKey(trail), view: { kind: 'folder', id, shortcutTrail: trail } };
-}
-
 function replaceGridFrame(grid, markup) {
   const previous = new Map([...grid.querySelectorAll('.folder-card')].map(card => [card.dataset.folderInstanceKey, card]));
   const focusedKey = document.activeElement?.closest?.('.folder-card')?.dataset.folderInstanceKey;
@@ -4543,7 +4547,7 @@ function replaceGridFrame(grid, markup) {
     card.replaceWith(old);
   }
   grid.replaceChildren(template.content);
-  if (focused) grid.querySelector(`.folder-card[data-folder-instance-key="${CSS.escape(focusedKey)}"]`)?.focus({ preventScroll: true });
+  if (focused && !renderingBackgroundPane()) grid.querySelector(`.folder-card[data-folder-instance-key="${CSS.escape(focusedKey)}"]`)?.focus({ preventScroll: true });
 }
 
 // 瀑布流 cards are placed by script, row by row into the shortest column like
@@ -5156,7 +5160,7 @@ function updateScrollUI() {
 }
 
 function renderResultCount() {
-  const childCount = visibleChildFolders().length;
+  const childCount = visibleFolderCards().length;
   $('#resultCount').textContent = state.currentView.kind === 'tags'
     ? `${state.availableTags.length.toLocaleString()} 个标签 · ${(state.tagGroups || []).length.toLocaleString()} 个群组`
     : childCount
@@ -5242,21 +5246,22 @@ function folderTrailAttribute(view) {
   return view?.shortcutTrail ? ` data-shortcut-trail="${escapeHTML(JSON.stringify(view.shortcutTrail))}"` : '';
 }
 
-function folderTreeRowHTML(entry, expanded, hasChildren) {
+function folderTreeRowHTML(entry, expanded, hasChildren, keyword = '') {
   const { folder, key, view } = entry;
-  if (entry.shortcut) return folderShortcutRowHTML(entry, expanded, hasChildren);
+  if (entry.shortcut) return folderShortcutRowHTML(entry, expanded, hasChildren, keyword);
   const active = folderInstanceSelected(key, folder.id);
   const count = folderTreeCount(folder, hasChildren && expanded);
   const known = state.folderTreeRows.get(key);
-  if (known && known.active === active && known.expanded === expanded && known.count === count
+  const trail = folderTrailAttribute(view);
+  if (!keyword && known && known.active === active && known.expanded === expanded && known.count === count && known.trail === trail
     && known.hasChildren === hasChildren && known.name === folder.name && known.iconColor === folder.iconColor
     && known.color === folder.color && known.locked === Boolean(folder.password)) return known.markup;
-  const markup = `<button class="folder-row ${active ? 'active' : ''}" data-folder-id="${escapeHTML(folder.id)}" data-folder-node-id="${escapeHTML(folder.id)}" data-folder-instance-key="${escapeHTML(key)}"${folderTrailAttribute(view)} draggable="true" data-folder-name="${escapeHTML(folder.name)}" title="${escapeHTML(folder.name)}" aria-expanded="${hasChildren && expanded}">
+  const markup = `<button class="folder-row ${active ? 'active' : ''}" data-folder-id="${escapeHTML(folder.id)}" data-folder-node-id="${escapeHTML(folder.id)}" data-folder-instance-key="${escapeHTML(key)}"${trail} draggable="true" data-folder-name="${escapeHTML(folder.name)}" title="${escapeHTML(folder.name)}" aria-expanded="${hasChildren && expanded}">
         ${folderTreeToggle(folder.id, expanded, hasChildren)}
-        <span class="folder-icon">${eagleIcon('ic-filter-item-folder.svg')}${folderColorDot(folder)}</span><span class="folder-name">${escapeHTML(folder.name)}</span>${folderLockBadge(folder)}
+        <span class="folder-icon">${eagleIcon('ic-filter-item-folder.svg')}${folderColorDot(folder)}</span><span class="folder-name">${keyword ? quickSwitchHighlight(folder.name, keyword) : escapeHTML(folder.name)}</span>${folderLockBadge(folder)}
         ${folderCountBadge(count)}
       </button>`;
-  state.folderTreeRows.set(key, { markup, active, expanded, count, hasChildren, name: folder.name,
+  if (!keyword) state.folderTreeRows.set(key, { markup, active, expanded, count, hasChildren, trail, name: folder.name,
     iconColor: folder.iconColor, color: folder.color, locked: Boolean(folder.password) });
   return markup;
 }
@@ -5283,14 +5288,14 @@ function setFolderBranchRows(box, rows) {
   if (box.getAttribute('style') !== style) box.setAttribute('style', style);
 }
 
-function folderShortcutRowHTML({ shortcut: record, key, view }, expanded, hasChildren) {
+function folderShortcutRowHTML({ shortcut: record, key, view }, expanded, hasChildren, keyword) {
   const { target, active, name, reason, title } = shortcutPresentation(record);
   const markup = `<button class="folder-row ${active && folderInstanceSelected(key, target.id) ? 'active' : ''} ${active ? '' : 'folder-shortcut-unavailable'}" ${shortcutAttributes(record, key, title)}${folderTrailAttribute(view)} aria-label="${escapeHTML(title)}" aria-expanded="${hasChildren && expanded}">
     ${folderTreeToggle(key, expanded, hasChildren)}<span class="folder-icon">${eagleIcon('ic-filter-item-folder.svg')}${active ? folderColorDot(target) : ''}${folderShortcutBadge()}</span>
-    <span class="folder-name">${escapeHTML(name)}${reason && reason !== name ? ` · ${escapeHTML(reason)}` : ''}</span>
+    <span class="folder-name">${keyword ? quickSwitchHighlight(name, keyword) : escapeHTML(name)}${reason && reason !== name ? ` · ${escapeHTML(reason)}` : ''}</span>
     ${active ? folderCountBadge(folderTreeCount(target, hasChildren && expanded)) : ''}
   </button>`;
-  state.folderTreeRows.set(key, { markup });
+  if (!keyword) state.folderTreeRows.set(key, { markup });
   return markup;
 }
 
@@ -5396,14 +5401,9 @@ function sidebarFilterKeyword() {
   return sidebarFilter;
 }
 
-function sidebarFilterRowHTML({ folder, depth }, keyword) {
-  const children = folder.children || [];
+function sidebarFilterRowHTML({ entry, depth }, keyword) {
   return `<div class="folder-node folder-filter-node" style="--filter-depth:${depth}">
-    <button class="folder-row ${folderInSelection(folder.id) ? 'active' : ''}" data-folder-id="${escapeHTML(folder.id)}" data-folder-node-id="${escapeHTML(folder.id)}" data-folder-instance-key="${escapeHTML(folderInstanceKey(folder.id))}" draggable="true" data-folder-name="${escapeHTML(folder.name)}" title="${escapeHTML(folder.name)}" aria-expanded="${children.length ? 'true' : 'false'}">
-      ${children.length ? `<span class="folder-toggle" data-toggle-folder="${escapeHTML(folder.id)}">${eagleIcon('ic-arrow-right.svg', 'disclosure-icon expanded')}</span>` : '<span class="folder-toggle spacer"></span>'}
-      <span class="folder-icon">${eagleIcon('ic-filter-item-folder.svg')}${folderColorDot(folder)}</span><span class="folder-name">${quickSwitchHighlight(folder.name, keyword)}</span>${folderLockBadge(folder)}
-      ${folderCountBadge(folderTreeCount(folder, children.length > 0))}
-    </button>
+    ${folderTreeRowHTML(entry, true, folderTreeHasChildren(entry.folder), keyword)}
   </div>`;
 }
 
@@ -5422,8 +5422,11 @@ function bindSidebarFilter() {
     clearTimeout(timer);
     timer = setTimeout(() => {
       if (input.value === sidebarFilter) return;
+      const clearing = Boolean(sidebarFilter && !input.value);
+      if (clearing) revealViewPath(state.currentView);
       sidebarFilter = input.value;
       renderFolderTree();
+      if (clearing) revealActiveTreeRow();
     }, delay);
   };
   if (gateFilterComposition) {
@@ -5494,8 +5497,13 @@ function renderFolderTree() {
   // branch shown open; a section without matches loses its label. Drawn
   // whole; clearing the box rebuilds the row-by-row tree.
   if (keyword) {
-    const matches = window.EagleMVQuickSwitch.filter(quickSwitchFolderTree(), keyword);
-    tree.innerHTML = `${head}${matches.length ? `<div class="folder-section-label">${label}</div>` : ''}${matches.map(entry => sidebarFilterRowHTML(entry, keyword)).join('')}`;
+    const scores = new Map();
+    const matches = ({ name }) => {
+      if (!scores.has(name)) scores.set(name, Boolean(window.EagleMVQuickSwitch.filter([{ name }], keyword).length));
+      return scores.get(name);
+    };
+    const rows = Array.from(folderShortcutModel().projectedEntries(null, null, { children: orderedTreeEntries, matches }));
+    tree.innerHTML = `${head}${rows.length ? `<div class="folder-section-label">${label}</div>` : ''}${rows.map(entry => sidebarFilterRowHTML(entry, keyword)).join('')}`;
     folderTreeLabel = null;
     folderTreeHead = '';
     folderTreeLibraryPath = null;
@@ -5617,6 +5625,7 @@ function refreshPanesForFolderTree() {
       refresh({ reset: true, preserveScroll: true, paneId: pane.id, quiet: true });
     }
   }
+  ensureFilterFacets();
 }
 
 const folderMoveView = {
@@ -5676,10 +5685,11 @@ function handleFolderTargetDragOver(event, targetElement) {
 }
 
 function folderDropTargetId(element) {
-  const { shortcutId, folderId, targetFolderId } = element.dataset;
-  if (element.dataset.shortcutTrail && !folderShortcutModel().resolveTrail(descriptorFromTarget(element)).valid) return null;
-  if (!shortcutId) return folderId || null;
-  return element.dataset.shortcutTrail ? targetFolderId : null;
+  const { shortcutId, folderId, crumbFolderId, shortcutTrail } = element.dataset;
+  if (shortcutId && !shortcutTrail) return null;
+  const view = shortcutTrail ? descriptorFromTarget(element) : { kind: 'folder', id: folderId || crumbFolderId };
+  if (shortcutId && view.shortcutTrail.at(-1)?.id !== shortcutId) return null;
+  return folderShortcutModel().writableFolderId(view);
 }
 
 let folderTreeDropBound = false;
@@ -5706,73 +5716,60 @@ function attachFolderDragTargets() {
   tree.addEventListener('drop', event => {
     const row = folderRow(event);
     if (!row) return;
-    const folderId = folderDropTargetId(row);
-    if (!folderId) {
-      event.preventDefault();
-      event.stopPropagation();
-      clearDragUI();
-      return;
-    }
-    const drop = resolveItemDrop(event);
-    const dropKind = drop.kind;
-    if (dropKind === 'unsupported') return;
-    event.preventDefault();
-    event.stopPropagation();
-    row.classList.remove('drop-target');
-    if (dropKind === 'external-files') {
-      scheduleExternalFolderImport(event.dataTransfer, folderId, state.activePaneId, { ignoreDirectories: true });
-      return;
-    }
-    const ids = drop.ids;
-    if (!ids.length) {
-      toast('无法识别拖入的素材，请重新拖动', 3500);
-      clearDragUI();
-      return;
-    }
-    const session = drop.session;
-    const libraryPath = session?.libraryPath || state.library?.path;
-    const folderName = libraryFolder(folderId)?.name;
-    const sourceFolderId = session?.sourceFolderId || null;
-    const sourceFolderIds = session?.sourceFolderIds || null;
-    const move = Boolean(sourceFolderId && !event.altKey);
-    const sourcePaneId = session ? (session.sourcePaneId || state.dragSourcePaneId || null) : null;
-    scheduleDropTask(() => addItemsToFolder(ids, folderId, folderName, libraryPath, { move, sourceFolderId, sourceFolderIds, sourcePaneId }));
+    handleFolderTargetDrop(event, row, state.activePaneId);
   });
 }
 
+function handleFolderTargetDrop(event, target, paneId, { ignoreDirectories = true } = {}) {
+  const folderId = folderDropTargetId(target);
+  if (!folderId) {
+    event.preventDefault();
+    event.stopPropagation();
+    clearDragUI();
+    return;
+  }
+  const drop = resolveItemDrop(event);
+  if (drop.kind === 'unsupported') return;
+  event.preventDefault();
+  event.stopPropagation();
+  target.classList.remove('drop-target');
+  const folderView = descriptorFromTarget(target);
+  if (drop.kind === 'external-files') {
+    scheduleExternalFolderImport(event.dataTransfer, folderId, paneId, { ignoreDirectories, folderView });
+    return;
+  }
+  if (!drop.ids.length) {
+    toast('无法识别拖入的素材，请重新拖动', 3500);
+    clearDragUI();
+    return;
+  }
+  const { libraryPath = state.library?.path, sourceFolderId = null, sourceFolderIds = null } = drop.session || {};
+  const folderName = libraryFolder(folderId)?.name;
+  const move = Boolean(sourceFolderId && !event.altKey);
+  scheduleDropTask(() => addItemsToFolder(drop.ids, folderId, folderName, libraryPath, { move, sourceFolderId, sourceFolderIds, folderView }));
+}
+
 // The item query a pane's view pages through (refresh) and locates in.
-function paneItemQuery(pane, currentView = pane.currentView) {
+function paneItemQuery(pane, currentView = pane.currentView, scopeSearch = pane.query.search) {
   const query = {
     ...cloneQuery(pane.query),
     folderId: currentView.kind === 'folder' ? currentView.id : null,
     smartFolderId: currentView.kind === 'smart' ? currentView.id : null,
-    unfiled: currentView.kind === 'unfiled' || (currentView.kind === 'root' && !String(pane.query.search || '').trim()),
+    unfiled: currentView.kind === 'unfiled' || (currentView.kind === 'root' && !String(scopeSearch || '').trim()),
     isUntagged: currentView.kind === 'untagged',
     random: currentView.kind === 'random'
   };
-  const selection = viewFolderSelection(currentView)?.filter(id => findFolder(state.library?.folders, id));
-  if (selection?.length) {
-    // Several folders: items in any of them, each widened to its subtree by
-    // a search or 显示子文件夹内容, as for one folder.
-    const widen = String(query.search || '').trim() || cardDisplay.subfolderContent;
-    const ids = new Set();
-    const collect = folder => { ids.add(folder.id); if (widen) (folder.children || []).forEach(collect); };
-    selection.forEach(id => collect(findFolder(state.library.folders, id)));
-    query.folderId = selection[0];
-    query.folderIds = [...ids];
-    return query;
-  }
-  // A search, or 显示子文件夹内容, covers the folder's whole subtree.
-  if (query.folderId && (String(query.search || '').trim() || cardDisplay.subfolderContent)) {
-    const folderIds = [];
-    const visit = nodes => (nodes || []).forEach(folder => {
-      if (folder.id === query.folderId) {
-        const collect = branch => (branch || []).forEach(child => { folderIds.push(child.id); collect(child.children); });
-        folderIds.push(folder.id); collect(folder.children);
-      } else visit(folder.children);
-    });
-    visit(state.library?.folders);
-    if (folderIds.length) query.folderIds = folderIds;
+  if (currentView.kind === 'folder') {
+    const model = folderShortcutModel();
+    const instances = currentView.selectedFolderInstances;
+    const selection = instances ? instances.map(key => model.viewForInstanceKey(key)?.id).filter(Boolean)
+      : viewFolderSelection(currentView);
+    const roots = selection || [currentView.id];
+    const validRoots = currentView.shortcutTrail && !model.resolveTrail(currentView).valid ? [] : model.folderScope(roots);
+    query.libraryPath = state.library?.path;
+    query.folderId = validRoots[0] || currentView.id;
+    query.folderIds = model.folderScope(validRoots, { descendants: Boolean(String(scopeSearch || '').trim() || cardDisplay.subfolderContent) });
+    if (validRoots.length > 1) query.folderScopeRoots = validRoots;
   }
   return query;
 }
@@ -5784,23 +5781,28 @@ function paneFolderScope(pane, folderId = pane?.currentView.kind === 'folder' ? 
   if (!folderId) return [];
   if (pane?.currentView.kind !== 'folder' || pane.currentView.id !== folderId) return [folderId];
   const { folderIds } = paneItemQuery(pane);
-  return folderIds?.length ? [...folderIds] : [folderId];
+  return folderIds || [folderId];
 }
 
 async function refresh({ reset = true, preserveScroll = true, paneId = state.activePaneId, quiet = false, minimumCount = 0 } = {}) {
   const pane = paneById(paneId);
   if (!pane || (pane.loading && !reset)) return;
+  const currentView = { ...pane.currentView };
+  const query = paneItemQuery(pane, currentView);
+  const queryKey = JSON.stringify(query);
+  if (!reset && pane.itemQueryKey !== queryKey) return;
   const refreshToken = ++pane.refreshToken;
   pane.loading = true;
   withActivePane(paneId, () => $('#loadIndicator').classList.remove('hidden'));
   setSyncStatus('正在同步…');
-  const currentView = { ...pane.currentView };
-  const selectedId = pane.selected.size === 1 ? [...pane.selected][0] : null;
   const offset = reset ? 0 : pane.nextOffset;
   const restoreCount = Math.max(state.pageSize, reset && preserveScroll ? pane.items.length : 0, minimumCount);
   const libraryPath = state.library?.path;
-  const query = paneItemQuery(pane, currentView);
-  pane.itemQueryKey = JSON.stringify(query);
+  const viewKey = descriptorKey(currentView);
+  pane.itemQueryKey = queryKey;
+  const currentRequest = () => refreshToken === pane.refreshToken && state.library?.path === libraryPath
+    && paneById(paneId) === pane && descriptorKey(pane.currentView) === viewKey
+    && JSON.stringify(paneItemQuery(pane)) === queryKey;
   try {
     const page = currentView.kind === 'tags'
       ? { data: [], total: 0, nextOffset: 0, hasMore: false }
@@ -5809,6 +5811,7 @@ async function refresh({ reset = true, preserveScroll = true, paneId = state.act
       : currentView.kind === 'trash'
         ? await window.eagleMV.getTrashItems({ ...query, libraryPath: state.library?.path, offset, limit: state.pageSize })
         : await window.eagleMV.query({ ...query, offset, limit: state.pageSize });
+    if (!currentRequest()) return;
     // A reset is a replacement of the loaded range, not just page one. This
     // also allows every selected ID to be reconciled against the new query.
     // Eagle answers a page in about the same time whatever its size, so where
@@ -5826,7 +5829,7 @@ async function refresh({ reset = true, preserveScroll = true, paneId = state.act
       for (let chunk = 0; chunk < ranges.length && !stop; chunk += RESTORE_PAGE_CONCURRENCY) {
         const batch = ranges.slice(chunk, chunk + RESTORE_PAGE_CONCURRENCY);
         const pages = await Promise.all(batch.map(({ start, limit }) => window.eagleMV.query({ ...query, offset: start, limit })));
-        if (refreshToken !== pane.refreshToken || state.library?.path !== libraryPath || !paneById(paneId)) return;
+        if (!currentRequest()) return;
         for (let index = 0; index < pages.length; index += 1) {
           const next = pages[index];
           const { start, limit } = batch[index];
@@ -5845,7 +5848,7 @@ async function refresh({ reset = true, preserveScroll = true, paneId = state.act
       }
     }
     while (reset && page.hasMore && (page.data || []).length < restoreCount && !page.error) {
-      if (refreshToken !== pane.refreshToken || state.library?.path !== libraryPath || !paneById(paneId)) return;
+      if (!currentRequest()) return;
       const nextOffset = page.nextOffset ?? (page.data || []).length;
       const next = currentView.kind === 'trash'
         ? await window.eagleMV.getTrashItems({ ...query, libraryPath, offset: nextOffset, limit: state.pageSize })
@@ -5864,7 +5867,7 @@ async function refresh({ reset = true, preserveScroll = true, paneId = state.act
       error.code = page.error.code;
       throw error;
     }
-    if (refreshToken !== pane.refreshToken || state.library?.path !== libraryPath || !paneById(paneId)) return;
+    if (!currentRequest()) return;
     // Items hidden by a batch still in flight stay hidden (hideLeavingItems).
     const pendingHidden = pendingHiddenFor(paneId, currentView);
     if (pendingHidden) {
@@ -5874,6 +5877,7 @@ async function refresh({ reset = true, preserveScroll = true, paneId = state.act
     }
     const paneIsActive = state.activePaneId === paneId;
     withActivePane(paneId, () => {
+      const selectedId = state.selected.size === 1 ? [...state.selected][0] : null;
       state.errorMessage = '';
       state.total = page.total || 0;
       state.estimatedTotal = Boolean(page.estimated);
@@ -5910,6 +5914,7 @@ async function refresh({ reset = true, preserveScroll = true, paneId = state.act
           if (state.itemMap.has(id)) kept.add(id);
           else if (state.hasMore && state.selected.size > 1) { kept.add(id); beyond += 1; }
         }
+        if (paneIsActive && selectedId && !kept.has(selectedId)) captureInspectorDraft();
         state.selected = kept;
         if (beyond) reconcileSelectionWithView(pane);
       }
@@ -5920,7 +5925,7 @@ async function refresh({ reset = true, preserveScroll = true, paneId = state.act
         if (!selectedAfter) {
           state.selected.delete(selectedId);
           if (paneIsActive) renderInspector();
-        } else if (!state.inspectorDirty && !state.inspectorSaving && !isInspectorEditor() && paneIsActive) {
+        } else if (!state.inspectorDirty && !state.inspectorSaving && !state.inspectorEditing && !isInspectorEditor() && paneIsActive) {
           renderInspector();
         } else if (paneIsActive && inspectorMetadataChanged(selectedAfter, pane.selectedBase)) {
           $('#staleBanner').classList.remove('hidden');
@@ -5930,7 +5935,7 @@ async function refresh({ reset = true, preserveScroll = true, paneId = state.act
     setSyncStatus(`已同步 · ${new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`);
     setConnection(true);
   } catch (error) {
-    if (refreshToken !== pane.refreshToken || state.library?.path !== libraryPath || !paneById(paneId)) return;
+    if (!currentRequest()) return;
     if (currentView.kind === 'trash' && error?.code === 'TRASH_SCAN_INVALIDATED') {
       pane.hasMore = false;
       pane.nextOffset = 0;
@@ -5971,8 +5976,9 @@ async function refresh({ reset = true, preserveScroll = true, paneId = state.act
       const paneIsActive = state.activePaneId === paneId;
       withActivePane(paneId, () => {
         $('#loadIndicator').classList.add('hidden');
+        if (!currentRequest()) return;
         if (state.currentView.kind !== 'tags') {
-          $('#emptyState').classList.toggle('hidden', state.items.length > 0 || visibleChildFolders().length > 0 || visibleFolderShortcuts().length > 0);
+          $('#emptyState').classList.toggle('hidden', state.items.length > 0 || visibleFolderCards().length > 0);
         } else {
           const emptyState = $('#emptyState');
           emptyState.classList.add('hidden');
@@ -5989,7 +5995,7 @@ async function refresh({ reset = true, preserveScroll = true, paneId = state.act
           // Backfill pages render nothing until the last one; viewport fill
           // must keep rendering so scrollHeight grows.
           const nextQuiet = (continueBackfill || continueRestore) && !needsViewportFill;
-          setTimeout(() => refresh({ reset: false, preserveScroll: true, paneId, quiet: nextQuiet }), 0);
+          setTimeout(() => { if (currentRequest()) refresh({ reset: false, preserveScroll: true, paneId, quiet: nextQuiet }); }, 0);
         } else {
           if (restoreTarget) {
             pane.restoreScroll = null;
@@ -7325,7 +7331,8 @@ async function setPinned(ids, pinned, paneId = state.activePaneId) {
     return;
   }
   const libraryPath = state.library?.path;
-  const folderId = pane.currentView.id;
+  const folderId = folderShortcutModel().writableFolderId(pane.currentView);
+  if (!folderId) return toast('置顶位置已失效，请重新选择', 3200);
   const operationToken = beginForegroundOperation(pinned ? '正在置顶素材…' : '正在取消置顶…', { key: `pins:${paneId}` });
   if (!operationToken) return;
   try {
@@ -7341,7 +7348,7 @@ async function setPinned(ids, pinned, paneId = state.activePaneId) {
     if (state.library?.path !== libraryPath) return;
     state.localPins = pins;
     if (paneById(paneId)) schedulePaneGridRender(paneId);
-    if (state.activePaneId === paneId) renderInspector();
+    if (state.activePaneId === paneId) queueChangedInspectorRender(false);
     toast(pinned ? `已置顶 ${ids.length} 个素材，并同步到 Eagle` : `已取消置顶，并同步到 Eagle`);
   } catch (error) {
     toast(`置顶操作失败：${error.message}`, 4000);
@@ -8830,7 +8837,8 @@ function extendFolderSelection(row) {
   const rows = [...document.querySelectorAll('#folderTree .folder-node > .folder-row[data-folder-instance-key]')]
     .map(selectableFolderRow).filter(Boolean).map(entry => entry.key);
   let from = rows.indexOf(anchor);
-  let to = rows.indexOf(row.dataset.folderInstanceKey);
+  const targetKey = typeof row === 'string' ? folderInstanceKey(row) : row?.dataset?.folderInstanceKey;
+  let to = rows.indexOf(targetKey);
   if (from === -1 || to === -1) return false;
   if (from > to) [from, to] = [to, from];
   const current = state.currentView.selectedFolderInstances || viewFolderSelection()?.map(id => folderInstanceKey(id)) || [];
@@ -8838,28 +8846,31 @@ function extendFolderSelection(row) {
 }
 
 function selectableFolderRow(row) {
-  const key = row.dataset.folderInstanceKey;
+  if (typeof row === 'string') {
+    const folder = libraryFolder(row);
+    return folder && !folder.password ? { key: folderInstanceKey(row), folderId: row } : null;
+  }
+  const key = row?.dataset?.folderInstanceKey;
   const folderId = folderDropTargetId(row);
   return key && folderId && !libraryFolder(folderId)?.password ? { key, folderId } : null;
 }
 
 function navigateFolderSelection(keys) {
-  const ids = keys.map(key => {
-    const shortcutId = shortcutIdForCard(key);
-    return shortcutId ? shortcutRecord(shortcutId)?.targetFolderId : realFolderIdForCard(key);
-  }).filter(Boolean);
-  if (!ids.length) return false;
-  const virtual = keys.some(key => key.startsWith('shortcut:'));
+  const model = folderShortcutModel();
+  const views = keys.map(key => ({ key, view: model.viewForInstanceKey(key) })).filter(entry => entry.view);
+  if (!views.length) return false;
+  const ids = views.map(entry => entry.view.id);
+  const virtual = views.some(entry => entry.view.shortcutTrail);
   return navigate({ kind: 'folder', id: ids[0], selectedFolderIds: [...new Set(ids)],
-    ...(virtual && { selectedFolderInstances: keys }) });
+    ...(virtual && { selectedFolderInstances: views.map(entry => entry.key) }) });
 }
 
 function descriptorFromTarget(target) {
   if (target.dataset.shortcutTrail) {
-    return { kind: 'folder', id: target.dataset.targetFolderId || target.dataset.folderId,
+    return { kind: 'folder', id: target.dataset.targetFolderId || target.dataset.folderId || target.dataset.crumbFolderId,
       shortcutTrail: JSON.parse(target.dataset.shortcutTrail) };
   }
-  if (target.dataset.folderId) return { kind: 'folder', id: target.dataset.folderId };
+  if (target.dataset.folderId || target.dataset.crumbFolderId) return { kind: 'folder', id: target.dataset.folderId || target.dataset.crumbFolderId };
   if (target.dataset.smartFolderId) return { kind: 'smart', id: target.dataset.smartFolderId, name: target.dataset.folderName };
   return { kind: target.dataset.special || 'root' };
 }
@@ -8894,6 +8905,13 @@ function folderInstanceSelected(key, id, view = state.currentView) {
 
 function revealViewPath(view) {
   if (view.kind !== 'folder') return;
+  if (view.selectedFolderInstances) {
+    for (const key of view.selectedFolderInstances) {
+      const instance = folderShortcutModel().viewForInstanceKey(key);
+      if (instance) revealViewPath(instance);
+    }
+    return;
+  }
   if (!view.shortcutTrail) return revealFolderPath(view.id);
   if (!state.folderShortcuts.snapshot) return;
   for (const entry of folderShortcutModel().resolveTrail(view).entries.slice(0, -1)) {
@@ -9365,7 +9383,7 @@ function beginBreadcrumbEdit(breadcrumb, paneId = state.activePaneId) {
 
 function breadcrumbButtonMarkup(crumb, index, { current = false, extraClass = '' } = {}) {
   const classes = ['breadcrumb-segment', extraClass, current ? 'breadcrumb-current' : ''].filter(Boolean).join(' ');
-  const dropTarget = crumb.view.kind === 'folder' ? ` data-crumb-folder-id="${escapeHTML(crumb.view.id)}"` : crumb.view.kind === 'root' ? ' data-crumb-root' : '';
+  const dropTarget = crumb.view.kind === 'folder' ? ` data-crumb-folder-id="${escapeHTML(crumb.view.id)}"${folderTrailAttribute(crumb.view)}` : crumb.view.kind === 'root' ? ' data-crumb-root' : '';
   return `<button type="button" class="${classes}" data-crumb-index="${index}"${dropTarget} title="${escapeHTML(crumb.label)}"${current ? ' aria-current="page"' : ''}${current && !crumb.view.shortcutTrail ? ' disabled' : ''}>${escapeHTML(crumb.label)}</button>`;
 }
 
@@ -10442,7 +10460,12 @@ async function importFiles(paths = null, source = 'picker', target = {}) {
   if (!state.connected || state.importing) return;
   const targetPaneId = target.paneId || state.activePaneId;
   const libraryPath = target.libraryPath || state.library?.path;
-  const folderId = Object.prototype.hasOwnProperty.call(target, 'folderId') ? target.folderId : importTargetFolderId();
+  const explicit = Object.hasOwn(target, 'folderId');
+  const folderId = explicit ? target.folderId : importTargetFolderId();
+  const folderView = target.folderView || (explicit ? { kind: 'folder', id: folderId } : state.currentView);
+  const targetIsCurrent = () => state.library?.path === libraryPath
+    && (!folderId || folderShortcutModel().writableFolderId(folderView) === folderId);
+  if (!targetIsCurrent()) return toast('导入位置已失效，请重新选择', 4000);
   const operationToken = beginForegroundOperation('正在导入到 Eagle…', { key: 'import' });
   if (!operationToken) return;
   state.importing = true;
@@ -10460,9 +10483,11 @@ async function importFiles(paths = null, source = 'picker', target = {}) {
       const choice = await chooseDuplicateAction(result.duplicates || [], result.total || result.paths?.length || paths?.length || 0) || 'cancel';
       // Web uploads already imported the rest of the batch and the host holds
       // the duplicates, so a cancel is still sent to release them.
-      if (choice === 'cancel' && !result.stagedUploads) return;
+      const targetChanged = !targetIsCurrent();
+      if (targetChanged) toast('导入位置已失效，请重新选择', 4000);
+      if ((choice === 'cancel' || targetChanged) && !result.stagedUploads) return;
       const { ignoredDirectories } = result;
-      result = await window.eagleMV.importItems({ ...payload, paths: result.paths, duplicateChoice: choice });
+      result = await window.eagleMV.importItems({ ...payload, paths: result.paths, duplicateChoice: targetChanged ? 'cancel' : choice });
       result.rejected = [...rejected, ...(result.rejected || [])];
       result.ignoredDirectories = ignoredDirectories;
       if (result.canceled) return;
@@ -10909,12 +10934,13 @@ async function openItemLocation(id, folderId = null, { paneId = state.activePane
   }
 
   const viewKey = descriptorKey(pane.currentView);
-  const queryKey = JSON.stringify(pane.query);
+  const query = paneItemQuery(pane);
+  const queryKey = JSON.stringify(query);
   // Background syncs and viewport fills may refresh the pane meanwhile; only
   // leaving the view, changing the query or switching library abandons it.
   const stillCurrent = () => paneById(pane.id) === pane &&
     state.library?.path === libraryPath &&
-    descriptorKey(pane.currentView) === viewKey && JSON.stringify(pane.query) === queryKey;
+    descriptorKey(pane.currentView) === viewKey && JSON.stringify(paneItemQuery(pane)) === queryKey;
 
   await refresh({ paneId: pane.id, reset: true, preserveScroll: false });
   if (!stillCurrent() || pane.errorMessage) return false;
@@ -10927,7 +10953,7 @@ async function openItemLocation(id, folderId = null, { paneId = state.activePane
     toast('正在定位素材…', 15000);
     let position = null;
     try {
-      position = (await window.eagleMV.locateItem({ query: paneItemQuery(pane), id }))?.index ?? null;
+      position = (await window.eagleMV.locateItem({ query, id }))?.index ?? null;
     } catch {}
     if (!stillCurrent()) return false;
     const where = targetView.kind === 'all' ? '全部' : `“${targetView.name}”`;
@@ -11073,8 +11099,8 @@ function contextMenuMarkup(data) {
     ].join('');
   }
   if (data.kind === 'sidebar-folders') return data.hasShortcuts
-    ? folderShortcutClipboardMenuRows(data.targetFolderId) + '<div class="context-menu-note">请分别选择真实文件夹或快捷方式</div>'
-    : folderShortcutClipboardMenuRows(data.targetFolderId) + multipleFoldersMenuMarkup(data.folderIds);
+    ? folderShortcutClipboardMenuRows(data.targetFolderId, { paste: false }) + '<div class="context-menu-note">请分别选择真实文件夹或快捷方式</div>'
+    : folderShortcutClipboardMenuRows(data.targetFolderId, { paste: false }) + multipleFoldersMenuMarkup(data.folderIds);
   if (data.kind === 'folder-shortcut') {
     const record = shortcutRecord(data.shortcutId);
     return [
@@ -11345,13 +11371,13 @@ function folderShortcutMenuRows(folderId, { workspace = false } = {}) {
   ];
 }
 
-function folderShortcutClipboardMenuRows(parentId, { copy = true } = {}) {
+function folderShortcutClipboardMenuRows(parentId, { copy = true, paste = true } = {}) {
   if (!window.eagleMV.copyFolderShortcutClipboard) return '';
   return [
     copy ? contextMenuRow({ icon: 'copy', label: '复制文件夹快捷方式',
       action: 'copy-folder-shortcut', payload: { folderId: parentId }, disabled: !state.connected }) : '',
-    contextMenuRow({ icon: 'folder', label: '粘贴快捷方式',
-      action: 'paste-folder-shortcut', payload: { parentId }, disabled: !state.connected })
+    paste ? contextMenuRow({ icon: 'folder', label: '粘贴快捷方式',
+      action: 'paste-folder-shortcut', payload: { parentId }, disabled: !state.connected }) : ''
   ].join('');
 }
 
@@ -11762,7 +11788,7 @@ function handleWorkspacePaste(event) {
   const marker = markerFromPaste(event);
   const scope = state.folderShortcuts;
   const parentId = shortcutPasteParent(state.currentView);
-  const target = { folderId: importTargetFolderId(), libraryPath: state.library?.path, paneId: state.activePaneId };
+  const target = { folderId: importTargetFolderId(), folderView: state.currentView, libraryPath: state.library?.path, paneId: state.activePaneId };
   const isWeb = window.eagleMV.platform === 'web';
   if (marker && window.eagleMV.pasteFolderShortcutClipboard) {
     if (parentId === undefined) return;
@@ -12329,12 +12355,15 @@ async function revealCreatedFolder({ paneId, viewKey, libraryPath, parentId, id 
   }
   const folder = findFolder(state.library?.folders, id);
   if (!folder || state.library?.path !== libraryPath) return false;
-  revealFolderPath(id);
-  if (parentId) state.expandedFolders.add(folderInstanceKey(parentId));
-  renderFolderTree();
-
   const pane = paneById(paneId);
   if (!pane || state.activePaneId !== paneId || descriptorKey(pane.currentView) !== viewKey) return false;
+  if (pane.currentView.shortcutTrail && pane.currentView.id === parentId) {
+    revealViewPath(pane.currentView);
+    state.expandedFolders.add(folderViewInstanceKey(pane.currentView));
+  } else {
+    revealFolderPath(id);
+  }
+  renderFolderTree();
   const destinationIsVisible = parentId
     ? pane.currentView.kind === 'folder' && pane.currentView.id === parentId
     : pane.currentView.kind === 'root';
@@ -12354,6 +12383,7 @@ async function revealCreatedFolder({ paneId, viewKey, libraryPath, parentId, id 
     renderInspector();
   });
   requestAnimationFrame(() => {
+    if (state.activePaneId !== paneId || descriptorKey(pane.currentView) !== viewKey || pane.selectedFolderCard !== cardKey) return;
     const card = paneQuery(paneId, `.folder-card[data-folder-instance-key="${CSS.escape(cardKey)}"]`);
     card?.focus({ preventScroll: true });
     card?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -12381,7 +12411,12 @@ async function createFolder(parentId = null, subfolder = false, paneId = state.a
     toast(`${foregroundOperationSummary()}，完成后再新建文件夹`, 3200);
     return false;
   }
-  if (!paneById(paneId)) return false;
+  const sourcePane = paneById(paneId);
+  if (!sourcePane) return false;
+  const libraryPath = state.library?.path;
+  const sourceView = sourcePane.currentView;
+  const viewKey = descriptorKey(sourceView);
+  const parentView = sourceView.kind === 'folder' && sourceView.id === parentId ? sourceView : { kind: 'folder', id: parentId };
   // Ask before creating. Eagle names a new folder at creation time; we used to
   // create 未命名文件夹 outright and leave renaming to the user, so every
   // mis-click left a stray empty folder behind — and Eagle's API has no
@@ -12393,10 +12428,11 @@ async function createFolder(parentId = null, subfolder = false, paneId = state.a
     placeholder: '未命名文件夹'
   });
   if (name === null) return false;
-  const sourcePane = paneById(paneId);
-  if (!sourcePane) return false;
-  const libraryPath = state.library?.path;
-  const viewKey = descriptorKey(sourcePane.currentView);
+  if (state.library?.path !== libraryPath || !paneById(paneId)
+    || (parentId && folderShortcutModel().writableFolderId(parentView) !== parentId)) {
+    toast('新建位置已失效，请重新选择', 4000);
+    return false;
+  }
   const operationToken = beginForegroundOperation(subfolder ? '正在创建子文件夹…' : '正在创建文件夹…', { key: `create-folder:${libraryPath}:${parentId || 'root'}` });
   if (!operationToken) return false;
   try {
@@ -12630,7 +12666,7 @@ function selectedFeatureUI() {
       folderDropTargetId,
       paneDestination: paneId => {
         const view = paneById(paneId)?.currentView;
-        return view?.kind === 'folder' ? view.id : view?.kind === 'root' ? null : undefined;
+        return view?.kind === 'folder' ? folderShortcutModel().writableFolderId(view) || undefined : view?.kind === 'root' ? null : undefined;
       },
       folderId: state.currentView.kind === 'folder' ? state.currentView.id : null,
       // A getter: a drag asks for the context on every dragover, and a ⌘A
@@ -12953,7 +12989,7 @@ function categoryTarget() {
     locked: Boolean(folder?.password),
     editable: Boolean(folder && !shortcutId && !folder.password && state.connected),
     // Count and size are of the view itself, without the search and filters.
-    query: view.kind === 'trash' ? null : paneItemQuery({ ...pane, query: createQuery() }, view)
+    query: view.kind === 'trash' ? null : paneItemQuery({ ...pane, query: createQuery() }, view, card ? '' : pane.query.search)
   };
 }
 
@@ -13445,18 +13481,18 @@ function externalDropImportables(dataTransfer) {
   return paths.length ? paths : (window.eagleMV.platform === 'web' ? files : []);
 }
 
-function scheduleExternalFolderImport(dataTransfer, folderId, paneId = state.activePaneId, { ignoreDirectories = false } = {}) {
+function scheduleExternalFolderImport(dataTransfer, folderId, paneId = state.activePaneId, { ignoreDirectories = false, folderView } = {}) {
   const importable = externalDropImportables(dataTransfer);
-  const libraryPath = state.library?.path;
+  const target = { folderId, folderView, libraryPath: state.library?.path, paneId, ignoreDirectories };
   if (importable.length) {
-    scheduleDropTask(() => importFiles(importable, 'drop', { folderId, libraryPath, paneId, ignoreDirectories }));
+    scheduleDropTask(() => importFiles(importable, 'drop', target));
     return true;
   }
   // A browser image or link imports its address, like Eagle (D-08).
   const link = dragHasType(dataTransfer, 'Files') ? null : droppedURL(dataTransfer);
   clearDragUI();
   if (link && (/^https?:/i.test(link.url) || /^data:image\//i.test(link.url))) {
-    scheduleDropTask(() => importFiles(null, 'url', { folderId, libraryPath, paneId, url: link.url, image: link.image }));
+    scheduleDropTask(() => importFiles(null, 'url', { ...target, url: link.url, image: link.image }));
     return true;
   }
   toast(link?.url.startsWith('blob:') ? '这张图片是浏览器的临时地址，无法直接添加；请先存到本地再拖入'
@@ -13705,7 +13741,8 @@ function renderPaneAfterHide(pane) {
     renderResultCount();
     updateScrollUI();
     renderGrid({ preserveScroll: true });
-    renderInspector();
+    if (!pane.selected.size) renderInspector();
+    else queueChangedInspectorRender(false);
   } else {
     withActivePane(pane.id, () => renderResultCount());
     schedulePaneGridRender(pane.id);
@@ -13722,6 +13759,7 @@ function hideLeavingItems(panes, ids, { successor = null } = {}) {
     const removed = [];
     pane.items.forEach((item, index) => { if (leaving.has(item.id)) removed.push({ item, index }); });
     const selected = [...pane.selected].filter(id => leaving.has(id));
+    if (selected.length && pane.id === state.activePaneId) captureInspectorDraft();
     const counted = [...leaving].filter(id => pane.itemMap?.has(id) || pane.selected.has(id));
     if (removed.length) {
       pane.items = pane.items.filter(item => !leaving.has(item.id));
@@ -13811,11 +13849,16 @@ async function restoreItemEdits(edits, libraryPath) {
   }
 }
 
-async function addItemsToFolder(ids, folderId, folderName = '目标文件夹', libraryPath = state.library?.path, { move = false, sourceFolderId = null, sourceFolderIds = null, sourcePaneId = null } = {}) {
+async function addItemsToFolder(ids, folderId, folderName = '目标文件夹', libraryPath = state.library?.path, { move = false, sourceFolderId = null, sourceFolderIds = null, folderView } = {}) {
   const uniqueIds = [...new Set((ids || []).filter(Boolean))];
   if (!uniqueIds.length || (!folderId && !(move && sourceFolderId))) return false;
   if (!state.connected) {
     toast('Eagle 未连接，暂时无法修改归类', 3500);
+    return true;
+  }
+  if (state.library?.path !== libraryPath || (folderId
+    && folderShortcutModel().writableFolderId(folderView || { kind: 'folder', id: folderId }) !== folderId)) {
+    toast('拖放位置已失效，请重新拖动', 3500);
     return true;
   }
   if (move && sourceFolderId && sourceFolderId === folderId) {
@@ -13877,17 +13920,17 @@ function paneItemDropContext(targetPaneId, event, drop = resolveItemDrop(event))
   try { sourcePaneId = event.dataTransfer.getData('application/x-eagle-multiview-source-pane') || sourcePaneId; } catch {}
   const sourceIsThisWindow = !internalDrag?.sourceWindowId || internalDrag.sourceWindowId === state.windowId;
   const sourcePane = sourceIsThisWindow && sourcePaneId ? paneById(sourcePaneId) : null;
-  const sourceFolderId = sourcePane?.currentView.kind === 'folder'
-    ? sourcePane.currentView.id
-    : (internalDrag?.sourceFolderId || null);
-  const sourceFolderIds = sourcePane?.currentView.kind === 'folder'
-    ? paneFolderScope(sourcePane)
-    : (internalDrag?.sourceFolderIds || (sourceFolderId ? [sourceFolderId] : []));
+  const sourceFolderId = internalDrag && internalDrag.sourceFolderId !== undefined
+    ? internalDrag.sourceFolderId
+    : (sourcePane?.currentView.kind === 'folder' ? sourcePane.currentView.id : null);
+  const sourceFolderIds = (internalDrag?.sourceFolderIds?.length ? internalDrag.sourceFolderIds : null)
+    || paneFolderScope(sourcePane, sourceFolderId);
   return {
     targetPaneId,
     ids,
     libraryPath: internalDrag?.libraryPath || state.library?.path,
-    targetFolderId: targetPane.currentView.kind === 'folder' ? targetPane.currentView.id : null,
+    targetView: targetPane.currentView,
+    targetFolderId: folderShortcutModel().writableFolderId(targetPane.currentView),
     sourceFolderId,
     sourceFolderIds,
     sourcePaneId,
@@ -13897,9 +13940,14 @@ function paneItemDropContext(targetPaneId, event, drop = resolveItemDrop(event))
 
 async function handlePaneItemDrop(context) {
   if (!context) return false;
-  const { targetPaneId, ids, libraryPath, targetFolderId, sourceFolderId, sourceFolderIds, move } = context;
+  const { targetPaneId, ids, libraryPath, targetFolderId, targetView, sourceFolderId, sourceFolderIds, move } = context;
   if (!state.connected) { toast('Eagle 未连接，暂时无法修改归类', 3500); return true; }
   if (!targetFolderId) { toast('请将素材拖入一个具体文件夹栏', 3500); return true; }
+  const targetCheckView = targetView?.shortcutTrail ? targetView : { kind: 'folder', id: targetFolderId };
+  if (state.library?.path !== libraryPath || folderShortcutModel().writableFolderId(targetCheckView) !== targetFolderId) {
+    toast('拖放位置已失效，请重新拖动', 3500);
+    return true;
+  }
   if (sourceFolderId && sourceFolderId === targetFolderId) { toast('素材已经在这个文件夹中'); return true; }
   let operationToken = beginForegroundOperation(`${move ? '正在移动' : '正在复制'} ${ids.length} 个素材…`, { key: `pane-drop:${targetPaneId}` });
   if (!operationToken) return true;
@@ -14411,6 +14459,11 @@ function bindPaneEvents(paneId) {
       return;
     }
     event.preventDefault(); event.stopPropagation();
+    if (target.dataset.crumbFolderId && !folderDropTargetId(target)) {
+      target.classList.remove('drop-target');
+      event.dataTransfer.dropEffect = 'none';
+      return;
+    }
     const sourceFolderId = state.internalDrag?.sourceFolderId || null;
     event.dataTransfer.dropEffect = sourceFolderId && !event.altKey ? 'move' : 'copy';
     target.classList.add('drop-target');
@@ -14420,26 +14473,13 @@ function bindPaneEvents(paneId) {
     if (target && !target.contains(event.relatedTarget)) target.classList.remove('drop-target');
   });
   if (breadcrumb) breadcrumb.addEventListener('drop', event => {
-    const drop = resolveItemDrop(event);
-    const kind = drop.kind;
+    const kind = classifyDrop(event.dataTransfer, activeDraggedItemIds());
     const target = crumbDropTarget(event, kind);
     if (!target || kind === 'unsupported') return;
     event.preventDefault(); event.stopPropagation();
     breadcrumb.querySelectorAll('.drop-target').forEach(node => node.classList.remove('drop-target'));
-    const folderId = target.dataset.crumbFolderId || null;
-    if (kind === 'external-files') {
-      scheduleExternalFolderImport(event.dataTransfer, folderId, paneId);
-      return;
-    }
-    const ids = drop.ids;
-    const session = drop.session;
-    const libraryPath = session?.libraryPath || state.library?.path;
-    const sourceFolderId = session?.sourceFolderId || null;
-    const sourceFolderIds = session?.sourceFolderIds || null;
-    const sourcePaneId = session ? (session.sourcePaneId || state.dragSourcePaneId || null) : null;
-    const name = target.textContent;
-    const move = Boolean(sourceFolderId && !event.altKey);
-    scheduleDropTask(() => addItemsToFolder(ids, folderId, name, libraryPath, { move, sourceFolderId, sourceFolderIds, sourcePaneId }));
+    if (target.dataset.crumbFolderId) handleFolderTargetDrop(event, target, paneId, { ignoreDirectories: false });
+    else scheduleExternalFolderImport(event.dataTransfer, null, paneId);
   });
   pathRow?.addEventListener('pointerdown', event => {
     if (breadcrumb.dataset.eagleEditable === 'false' || breadcrumb.classList.contains('is-editing')) return;
@@ -14783,44 +14823,14 @@ function bindPaneEvents(paneId) {
     if (folder && !folder.contains(event.relatedTarget)) folder.classList.remove('drop-target');
   });
   itemGrid.addEventListener('drop', event => {
+    const folder = event.target.closest('.folder-card');
+    if (!folder) return;
     if (!activatePane(paneId)) {
       event.preventDefault();
       clearDragUI();
       return;
     }
-    const folder = event.target.closest('.folder-card');
-    if (!folder) return;
-    const folderId = folderDropTargetId(folder);
-    if (!folderId) {
-      event.preventDefault();
-      event.stopPropagation();
-      clearDragUI();
-      return;
-    }
-    const drop = resolveItemDrop(event);
-    const dropKind = drop.kind;
-    if (dropKind === 'unsupported') return;
-    event.preventDefault();
-    event.stopPropagation();
-    folder.classList.remove('drop-target');
-    if (dropKind === 'external-files') {
-      scheduleExternalFolderImport(event.dataTransfer, folderId, paneId, { ignoreDirectories: true });
-      return;
-    }
-    const ids = drop.ids;
-    if (!ids.length) {
-      toast('无法识别拖入的素材，请重新拖动', 3500);
-      clearDragUI();
-      return;
-    }
-    const target = libraryFolder(folderId);
-    const session = drop.session;
-    const libraryPath = session?.libraryPath || state.library?.path;
-    const sourceFolderId = session?.sourceFolderId || null;
-    const sourceFolderIds = session?.sourceFolderIds || null;
-    const move = Boolean(sourceFolderId && !event.altKey);
-    const sourcePaneId = session ? (session.sourcePaneId || state.dragSourcePaneId || paneId) : null;
-    scheduleDropTask(() => addItemsToFolder(ids, folderId, target?.name, libraryPath, { move, sourceFolderId, sourceFolderIds, sourcePaneId }));
+    handleFolderTargetDrop(event, folder, paneId);
   });
   const scroller = query('#gridScroller');
   bindMarqueeSelection(paneId, scroller);
@@ -14959,7 +14969,8 @@ function bindPaneEvents(paneId) {
       return;
     }
     const targetPane = paneById(paneId);
-    scheduleExternalFolderImport(event.dataTransfer, targetPane?.currentView.kind === 'folder' ? targetPane.currentView.id : null, paneId);
+    const folderView = targetPane?.currentView;
+    scheduleExternalFolderImport(event.dataTransfer, folderView?.kind === 'folder' ? folderView.id : null, paneId, { folderView });
   });
   const previewModal = query('#previewModal');
   if (previewModal) {
@@ -17349,7 +17360,7 @@ function acceptFolderShortcuts(payload) {
   const previous = scope.snapshot;
   scope.error = '';
   if (!previous || payload.revision > previous.revision) {
-    const previousStatus = previous ? folderShortcutModel().status : null;
+    const previousModel = previous ? folderShortcutModel() : null;
     scope.snapshot = payload;
     scope.model = null;
     const status = folderShortcutModel().status;
@@ -17360,7 +17371,7 @@ function acceptFolderShortcuts(payload) {
       nextIds.add(record.id);
       const old = previousRecords.get(record.id);
       if (old?.modifiedRevision !== record.modifiedRevision
-        || previousStatus?.get(record.id)?.kind !== status.get(record.id)?.kind) {
+        || previousModel?.status.get(record.id)?.kind !== status.get(record.id)?.kind) {
         changedParents.add(record.parentId);
         if (old) changedParents.add(old.parentId);
       }
@@ -17376,13 +17387,19 @@ function acceptFolderShortcuts(payload) {
         const removedSelection = selectedShortcutId && !nextIds.has(selectedShortcutId);
         if (removedSelection) pane.selectedFolderCard = null;
         const { kind, id } = pane.currentView;
-        if (['root', 'folder'].includes(kind) && changedParents.has(kind === 'root' ? null : id)) {
+        const direct = ['root', 'folder'].includes(kind) && changedParents.has(kind === 'root' ? null : id);
+        const searched = withActivePane(pane.id, folderSearchActive) && (kind !== 'folder'
+          || [previousModel, folderShortcutModel()].some(model => model?.folderScope([id], { descendants: true })
+            .some(parent => changedParents.has(parent))));
+        if (direct || searched) {
           withActivePane(pane.id, () => {
+            renderResultCount();
             renderGrid({ preserveScroll: true });
             if (removedSelection && !renderingBackgroundPane() && !pane.selected.size) renderInspector();
           });
         }
       }
+      refreshPanesForFolderTree();
     }
   }
   renderFolderShortcutPicker();

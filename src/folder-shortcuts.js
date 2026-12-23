@@ -57,6 +57,7 @@
     const canonical = new Map();
     const edges = new Map();
     const activeEdges = new Map();
+    const incomingShortcuts = new Map();
     const status = new Map();
     const byParent = new Map();
     const stack = (folders || []).slice().reverse().map(folder => ({ folder, parentId: null }));
@@ -73,7 +74,7 @@
     }
 
     function reachable(from, neighbors, stopAt) {
-      const pending = [from];
+      const pending = from.slice().reverse();
       const visited = new Set();
       while (pending.length) {
         const id = pending.pop();
@@ -91,7 +92,14 @@
     }
 
     function createsCycle(targetId, parentId) {
-      return reachable(targetId, childrenOf, parentId).has(parentId);
+      return reachable([targetId], childrenOf, parentId).has(parentId);
+    }
+
+    function folderScope(ids, { descendants = false, shortcuts = true } = {}) {
+      const roots = ids.filter(id => canonical.has(id));
+      return [...(descendants
+        ? reachable(roots, shortcuts ? childrenOf : id => edges.get(id) || [])
+        : new Set(roots))];
     }
 
     function evaluate(targetId, parentId, hasCycle = createsCycle) {
@@ -115,6 +123,8 @@
       if (!result.ok) return;
       if (!activeEdges.has(record.parentId)) activeEdges.set(record.parentId, new Set());
       activeEdges.get(record.parentId).add(record.targetFolderId);
+      if (!incomingShortcuts.has(record.targetFolderId)) incomingShortcuts.set(record.targetFolderId, []);
+      incomingShortcuts.get(record.targetFolderId).push(record.parentId);
     });
     for (const record of ordered) {
       if (record.parentId !== null && !canonical.has(record.parentId)) continue;
@@ -135,22 +145,17 @@
 
     function pickerEvaluator(fixedId, fromSource) {
       if (fromSource) {
-        const descendants = reachable(fixedId, childrenOf);
+        const descendants = reachable([fixedId], childrenOf);
         return parentId => evaluate(fixedId, parentId, (_targetId, parent) => descendants.has(parent));
       }
-      const reverseShortcuts = new Map();
-      for (const [parentId, targets] of activeEdges) {
-        for (const targetId of targets) {
-          if (!reverseShortcuts.has(targetId)) reverseShortcuts.set(targetId, []);
-          reverseShortcuts.get(targetId).push(parentId);
-        }
-      }
-      const ancestors = reachable(fixedId, function* (id) {
-        const entry = canonical.get(id);
-        if (entry) yield entry.parentId;
-        yield* reverseShortcuts.get(id) || [];
-      });
+      const ancestors = reachable([fixedId], parentsOf);
       return targetId => evaluate(targetId, fixedId, target => ancestors.has(target));
+    }
+
+    function* parentsOf(id) {
+      const entry = canonical.get(id);
+      if (entry) yield entry.parentId;
+      yield* incomingShortcuts.get(id) || [];
     }
 
     function entry(parentId, trail, type, id) {
@@ -175,6 +180,31 @@
         ...(edges.get(parentId) || []).map(id => entry(parentId, trail, 'folder', id)),
         ...shortcutEntries(parentId, trail)
       ];
+    }
+
+    function* projectedEntries(parentId, trail, { children = entries, matches } = {}) {
+      const matchingIds = matches && new Set([...canonical].filter(([, value]) => matches(value.folder)).map(([id]) => id));
+      // Prune branches without matches before building instance paths. The
+      // same real folder can still yield a match under several ancestors.
+      const relevant = matchingIds && reachable([...matchingIds], parentsOf);
+      const ancestors = new Set(trail
+        ? resolveTrail({ id: parentId, shortcutTrail: trail }).entries.map(entry => entry.view.id)
+        : path(parentId).map(folder => folder.id));
+      const stack = [{ id: parentId, children: children(parentId, trail)[Symbol.iterator]() }];
+      while (stack.length) {
+        const next = stack.at(-1).children.next();
+        if (next.done) {
+          ancestors.delete(stack.pop().id);
+          continue;
+        }
+        const entry = next.value;
+        const id = entry.view?.id;
+        if (!id || ancestors.has(id) || (relevant && !relevant.has(id))) continue;
+        if (!matchingIds || matchingIds.has(id)) yield { entry, depth: stack.length - 1 };
+        if (canonical.get(id)?.locked || !(edges.has(id) || activeEdges.has(id))) continue;
+        ancestors.add(id);
+        stack.push({ id, children: children(id, entry.view.shortcutTrail)[Symbol.iterator]() });
+      }
     }
 
     function resolveTrail(view) {
@@ -218,12 +248,19 @@
       return resolved.valid ? resolved.view : null;
     }
 
+    function writableFolderId(view) {
+      const target = canonical.get(view?.id);
+      if (view?.kind !== 'folder' || !target || target.locked) return null;
+      return !view.shortcutTrail || resolveTrail(view).valid ? view.id : null;
+    }
+
     const cleanableIds = ordered.filter(record => {
       const kind = status.get(record.id)?.kind;
       return kind === 'broken-target' || kind === 'broken-parent';
     }).map(record => record.id);
 
     return { canonical, status, evaluate, pickerEvaluator, path, entries, shortcutEntries, resolveTrail, viewForInstanceKey, cleanableIds,
+      folderScope, projectedEntries, writableFolderId,
       children: id => byParent.get(id) || [] };
   }
 

@@ -8,6 +8,7 @@ const { webcrypto } = require('node:crypto');
 const path = require('node:path');
 const vm = require('node:vm');
 const { FolderShortcutStore } = require('../lib/folder-shortcut-store');
+const { buildModel } = require('../src/folder-shortcuts');
 const { createWebServer } = require('../lib/web-server');
 const { loadMain } = require('../test-support/main-data-harness.cjs');
 
@@ -25,14 +26,16 @@ async function fixture(t, options) {
   let folders = [{ id: 'parent', children: [{ id: 'nested' }, { id: 'other' }] }];
   const eagleCalls = [];
   const main = loadMain(dir, options);
-  main.client.request = async endpoint => {
+  main.client.request = async (endpoint, request) => {
     eagleCalls.push(endpoint);
+    const response = await options?.eagleRequest?.(endpoint, request?.body);
+    if (response !== undefined) return response;
     if (endpoint === '/api/v2/library/info') return { path: activePath };
     if (endpoint === '/api/v2/item/get') return { data: [] };
     assert.equal(endpoint, '/api/v2/folder/get?limit=1000');
     onTreeRead?.();
     if (changeDuringTreeRead) activePath = path.join(dir, 'B.library');
-    return { data: folders, ...(incompletePage && { hasMore: true }) };
+    return { data: structuredClone(folders), ...(incompletePage && { hasMore: true }) };
   };
   await main.hub.connect();
   const file = path.join(dir, 'state', 'folder-shortcuts.json');
@@ -56,6 +59,131 @@ async function fixture(t, options) {
     }
   };
 }
+
+test('a live shortcut routes classification, import and subfolder writes to the shared real target', async t => {
+  const writes = [];
+  let asset = { id: 'asset', name: 'fixture', folders: ['parent'], tags: [], ext: 'png' };
+  const parent = { id: 'parent', children: [{ id: 'moving', name: 'Moving' }] };
+  const target = { id: 'target', children: [] };
+  const folders = [parent, target, { id: 'locked', password: true }];
+  let filePath = null;
+  const { main, dir, libraryPath, metadata, rpc, setFolders } = await fixture(t, {
+    dialog: { showOpenDialog: async () => filePath ? { filePaths: [filePath] } : { canceled: true } },
+    eagleRequest(endpoint, body) {
+      if (endpoint.startsWith('/api/v2/item/get?id=')) return { data: [asset] };
+      if (endpoint === '/api/v2/item/get') return { data: [asset], total: 1 };
+      if (endpoint === '/api/v2/item/update') {
+        writes.push([endpoint, body]);
+        asset = { ...asset, ...body };
+        return asset;
+      }
+      if (endpoint === '/api/item/addFromPaths') {
+        writes.push([endpoint, body]);
+        return ['asset'];
+      }
+      if (endpoint === '/api/v2/folder/create') {
+        writes.push([endpoint, body]);
+        const created = { id: 'created', name: body.name };
+        target.children.unshift(created);
+        return created;
+      }
+      if (endpoint === '/api/folder/rename') {
+        writes.push([endpoint, body]);
+        target.children[0].name = body.newName;
+        return {};
+      }
+      if (endpoint === '/api/v2/folder/update') {
+        writes.push([endpoint, body]);
+        if (body.id === 'moving') target.children.push(parent.children.shift());
+        else target.children[0].iconColor = body.iconColor;
+        return {};
+      }
+    }
+  });
+  setFolders(folders);
+  await main.hub.connect();
+  const created = await rpc('create', { libraryPath, revision: 0, parentId: 'parent', targetFolderIds: ['target'] });
+  const record = created.affected[0];
+  const model = buildModel(folders, created.shortcuts);
+  const view = model.viewForInstanceKey(`shortcut:${record.id}`);
+  assert.equal(model.writableFolderId({ kind: 'folder', id: 'locked' }), null);
+  assert.equal(model.writableFolderId({ ...view, id: record.id }), null);
+  const folderId = model.writableFolderId(view);
+  assert.equal(folderId, 'target');
+  assert.deepEqual(writes, []);
+
+  const call = (name, payload) => main.rpcRegistry.get(name)({ sender: { id: 42 } }, { libraryPath, ...payload });
+  const web = await webClient(main);
+  await assert.rejects(main.invokeWebRPC('items:import', [{ libraryPath, folderId }], { id: -5 }), /仅桌面版/);
+  assert.equal((await call('items:import', { folderId })).canceled, true);
+  assert.deepEqual(writes, []);
+  await web.mutateSet({ libraryPath, id: asset.id, field: 'folders', add: [folderId], remove: ['parent'] });
+  filePath = path.join(dir, 'new.txt');
+  await fs.writeFile(filePath, 'synthetic');
+  assert.equal((await call('items:import', { folderId })).count, 1);
+  assert.equal((await web.createFolder({ libraryPath, name: 'New', parent: folderId })).id, 'created');
+  assert.equal((await call('folder:mutate', { id: 'created', name: 'Renamed', baseName: 'New' })).ok, true);
+  assert.equal((await web.updateFolderProperties({ libraryPath, id: 'created', patch: { iconColor: 'red' } })).ok, true);
+
+  const handlers = new Map();
+  const tasks = [];
+  const window = {};
+  const document = { addEventListener: (type, handler) => handlers.set(type, handler) };
+  const uiSource = await fs.readFile(path.join(__dirname, '../src/feature-ui.js'), 'utf8');
+  vm.runInNewContext(uiSource, { window, document, setTimeout: task => tasks.push(task) });
+  let finishMove;
+  const moved = new Promise(resolve => { finishMove = resolve; });
+  let liveModel = model;
+  window.createSelectedFeatureUI({
+    api: { moveFolder: async payload => { const result = await web.moveFolder(payload); finishMove(result); return result; } },
+    context: () => ({ libraryPath, folders, folderDropTargetId: () => liveModel.writableFolderId(view) }),
+    refresh() {}, canStart: () => true, notify() {}
+  }).attachFolderDrag();
+  const data = new Map();
+  const dataTransfer = { get types() { return [...data.keys()]; }, setData: (type, text) => data.set(type, text), getData: type => data.get(type) };
+  const sourceRow = { dataset: { folderNodeId: 'moving' } };
+  const shortcutRow = { dataset: { shortcutId: record.id }, matches: selector => selector === '.folder-row',
+    getBoundingClientRect: () => ({ top: 0, height: 40 }) };
+  const drag = (type, node, clientY) => handlers.get(type)({ target: { closest: () => node }, dataTransfer,
+    clientY, preventDefault() {}, stopImmediatePropagation() {} });
+  drag('dragstart', sourceRow);
+  drag('drop', shortcutRow, 2);
+  assert.equal(tasks.length, 0, 'a shortcut edge is not a real folder anchor');
+  drag('dragstart', sourceRow);
+  drag('drop', shortcutRow, 20);
+  liveModel = buildModel(folders);
+  tasks.shift()();
+  assert.equal(writes.length, 5, 'an entrance removed before the deferred drop cannot write');
+  liveModel = model;
+  drag('dragstart', sourceRow);
+  drag('drop', shortcutRow, 20);
+  tasks.shift()();
+  assert.equal((await moved).ok, true);
+  assert.deepEqual(writes.map(([endpoint, body]) => [endpoint, JSON.parse(JSON.stringify(body))]), [
+    ['/api/v2/item/update', { id: 'asset', folders: ['target'] }],
+    ['/api/item/addFromPaths', { paths: [filePath], folderId: 'target' }],
+    ['/api/v2/folder/create', { name: 'New', parent: 'target' }],
+    ['/api/folder/rename', { folderId: 'created', newName: 'Renamed' }],
+    ['/api/v2/folder/update', { id: 'created', iconColor: 'red', parent: 'target' }],
+    ['/api/v2/folder/update', { id: 'moving', parent: 'target' }]
+  ]);
+  const pin = await call('pins:set', { folderId, ids: ['asset'], pinned: true });
+  assert.ok((await web.getPins({ libraryPath }))[folderId].asset > 0);
+  assert.equal((await web.getPins({ libraryPath }))[folderId].asset, pin[folderId].asset);
+  const scope = `folder:${folderId}`;
+  await web.moveManualOrder({ libraryPath, scope, kind: 'folders', revision: 0,
+    ids: ['moving'], anchorId: 'created', position: 'before', knownIds: ['created', 'moving'] });
+  assert.deepEqual([...(await call('manual-order:get'))[JSON.stringify([scope, 'folders'])].ids], ['moving', 'created']);
+  main.client.thumbnailPath = async () => filePath;
+  assert.equal((await web.setFolderCover({ libraryPath, folderId, itemId: 'asset', revision: 0 })).ok, true);
+  assert.equal((await call('folder-covers:get')).covers[folderId].itemId, 'asset');
+  const count = writes.length;
+  const removed = await web.removeFolderShortcuts({ libraryPath, revision: created.revision, shortcutIds: [record.id] });
+  assert.equal(removed.shortcuts.length, 0);
+  assert.equal(writes.length, count);
+  assert.equal(await fs.readFile(metadata, 'utf8'), '{"fixture":true}');
+  assert.deepEqual(await fs.readdir(libraryPath), ['metadata.json']);
+});
 
 test('clipboard registrations preserve order and never substitute another copy or library', async t => {
   const { libraryPath, rpc, store, events, switchLibrary } = await fixture(t);
@@ -81,6 +209,31 @@ test('clipboard registrations preserve order and never substitute another copy o
   const otherPath = switchLibrary();
   assert.equal(await rpc('clipboard-get', { libraryPath: otherPath, marker }), null);
   await assert.rejects(rpc('create', { ...paste, libraryPath: otherPath }), /请重新复制快捷方式/);
+});
+
+test('import to a shortcut keeps Eagle duplicate detection and cancellation before writes', async t => {
+  const item = { id: 'original', name: 'Original', ext: 'png', size: 7, folders: ['other'] };
+  const { main, dir, libraryPath, metadata, rpc, eagleCalls } = await fixture(t, {
+    eagleRequest: endpoint => endpoint.startsWith('/api/v2/item/get?id=') ? { data: [item] } : undefined
+  });
+  const existing = path.join(libraryPath, 'images', 'original.info');
+  const itemMetadata = path.join(existing, 'metadata.json');
+  const input = path.join(dir, 'Duplicate.png');
+  await fs.mkdir(existing, { recursive: true });
+  await fs.writeFile(itemMetadata, JSON.stringify(item));
+  await fs.writeFile(path.join(existing, 'Original.png'), 'fixture');
+  await fs.writeFile(input, 'fixture');
+  const created = await rpc('create', { libraryPath, revision: 0, parentId: null, targetFolderIds: ['nested'] });
+  const model = buildModel(main.hub.library.folders, created.shortcuts);
+  const folderId = model.writableFolderId(model.viewForInstanceKey(`shortcut:${created.affected[0].id}`));
+  const invoke = payload => main.rpcRegistry.get('items:import')({ sender: { id: 42 } }, { libraryPath, folderId, paths: [input], ...payload });
+  const decision = await invoke({});
+  assert.equal(decision.needsDuplicateDecision, true);
+  assert.deepEqual(decision.duplicates.map(item => item.id), ['original']);
+  assert.equal((await invoke({ duplicateChoice: 'cancel' })).canceled, true);
+  assert.ok(eagleCalls.every(endpoint => !['/api/item/addFromPaths', '/api/v2/item/update'].includes(endpoint)));
+  assert.equal(await fs.readFile(metadata, 'utf8'), '{"fixture":true}');
+  assert.equal(await fs.readFile(itemMetadata, 'utf8'), JSON.stringify(item));
 });
 
 test('an evicted marker cannot paste the latest registered batch', async t => {
@@ -202,7 +355,7 @@ test('cleanup previews only missing endpoints and commits the exact freshly conf
   assert.ok(eagleCalls.every(endpoint => ['/api/v2/library/info', '/api/v2/folder/get?limit=1000', '/api/v2/item/get'].includes(endpoint)));
 });
 
-async function webClient(main, clipboard) {
+async function webClient(main, clipboard, { upload, onLogin } = {}) {
   let socket;
   class LocalSocket {
     static CONNECTING = 0;
@@ -210,8 +363,20 @@ async function webClient(main, clipboard) {
     constructor() { this.readyState = LocalSocket.OPEN; socket = this; }
   }
   const window = { addEventListener() {}, EagleMVFolderShortcuts: require('../src/folder-shortcuts') };
+  const location = new URL('http://fixture.invalid');
+  location.replace = onLogin || (() => {});
+  class LocalUpload {
+    open(method, url) { this.method = method; this.url = new URL(url, location); }
+    setRequestHeader(_key, value) { this.sender = Number(value); }
+    send(file) {
+      const { status, body } = upload(this.method, this.url, this.sender, file);
+      this.status = status;
+      this.responseText = JSON.stringify(body);
+      this.onload();
+    }
+  }
   vm.runInNewContext(await fs.readFile(path.join(__dirname, '../src/web-shim.js'), 'utf8'), {
-    window, location: new URL('http://fixture.invalid'), WebSocket: LocalSocket, document: {}, crypto: webcrypto,
+    window, location, WebSocket: LocalSocket, document: {}, crypto: webcrypto, URLSearchParams, XMLHttpRequest: LocalUpload,
     navigator: { clipboard },
     setTimeout: () => 0, clearTimeout() {}, console,
     fetch: async (url, options) => {
@@ -231,6 +396,32 @@ async function webClient(main, clipboard) {
   sendEvent('web:hello', { clientId: -5 });
   return window.eagleMV;
 }
+
+test('browser upload through a shortcut sends the real target and stops after losing authentication', async t => {
+  const { main, libraryPath, rpc } = await fixture(t);
+  const created = await rpc('create', { libraryPath, revision: 0, parentId: null, targetFolderIds: ['nested'] });
+  const model = buildModel(main.hub.library.folders, created.shortcuts);
+  const folderId = model.writableFolderId(model.viewForInstanceKey(`shortcut:${created.affected[0].id}`));
+  const sent = [];
+  const redirects = [];
+  const web = await webClient(main, null, {
+    upload(method, url, sender, file) {
+      assert.equal(method, 'POST');
+      assert.equal(url.pathname, '/upload');
+      assert.equal(sender, -5);
+      assert.equal(url.searchParams.get('libraryPath'), libraryPath);
+      sent.push([url.searchParams.get('folderId'), file.name]);
+      return sent.length === 1 ? { status: 200, body: { ok: true, result: { count: 1, ready: 1 } } } : { status: 401 };
+    },
+    onLogin: url => redirects.push(url)
+  });
+  const paths = ['first.png', 'expired.png', 'untouched.png'].map(name => new File(['fixture'], name));
+  const result = await web.importItems({ libraryPath, folderId, paths });
+  assert.equal(result.count, 1);
+  assert.deepEqual([...result.notSubmitted], ['untouched.png']);
+  assert.deepEqual(sent, [['nested', 'first.png'], ['nested', 'expired.png']]);
+  assert.deepEqual(redirects, ['/login']);
+});
 
 test('web shim cleanup shares the main RPC and reaches other windows without a listening port', async t => {
   const { main, libraryPath, events, rpc, setFolders } = await fixture(t);

@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const shortcuts = require('../src/folder-shortcuts');
+const quickSwitch = require('../src/quick-switch');
 
 const tree = [
   { id: 'a', name: '甲', children: [{ id: 'b', name: '<乙>' }] },
@@ -11,6 +12,30 @@ const tree = [
 ];
 const record = (id, parentId, targetFolderId, createdRevision = 1) => ({
   id, parentId, targetFolderId, createdRevision, modifiedRevision: createdRevision, beforeFolderId: null
+});
+
+test('material scope follows active shortcuts transitively and unions real folder IDs', () => {
+  const folders = [{ id: 'parent', children: [{ id: 'child' }] },
+    { id: 'other', children: [{ id: 'leaf' }] }, { id: 'last' }, { id: 'unrelated' }];
+  const model = shortcuts.buildModel(folders, [record('sc_parent', 'parent', 'other'),
+    record('sc_child', 'child', 'leaf'), record('sc_nested', 'leaf', 'last'),
+    record('sc_cycle', 'last', 'parent', 2), record('sc_broken', 'child', 'missing')]);
+  assert.deepEqual(model.folderScope(['parent', 'other', 'parent']), ['parent', 'other']);
+  assert.deepEqual(new Set(model.folderScope(['parent', 'leaf'], { descendants: true })),
+    new Set(['parent', 'child', 'other', 'leaf', 'last']));
+  assert.deepEqual(model.folderScope(['last'], { descendants: true }), ['last']);
+});
+
+test('folder search and pinyin filtering retain both paths to a matching nested shortcut', () => {
+  const model = shortcuts.buildModel([{ id: 'mount', children: [{ id: 'side' }] },
+    { id: 'target' }, { id: 'other', name: '插画' }], [record('sc_first', 'mount', 'target'),
+    record('sc_second', 'side', 'target'), record('sc_inner', 'target', 'other')]);
+  const matches = Array.from(model.projectedEntries('mount', null, {
+    matches: folder => quickSwitch.filter([folder], 'chahua').length > 0
+  }), ({ entry }) => entry);
+  assert.deepEqual(matches.map(entry => entry.key), ['shortcut:sc_second/shortcut:sc_inner', 'shortcut:sc_first/shortcut:sc_inner']);
+  assert.deepEqual(matches.map(entry => model.resolveTrail(entry.view).entries.map(segment => segment.view.id)),
+    [['mount', 'side', 'target', 'other'], ['mount', 'target', 'other']]);
 });
 
 test('candidate validation follows real and active shortcut edges, including at root', () => {

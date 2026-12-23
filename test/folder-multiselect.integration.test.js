@@ -21,7 +21,7 @@ test('sidebar multi-select: ⌘/⇧-click, one view over the folders, and the me
   assert.deepEqual(out.removed, ['eagle-folder'], '⌘-click on a selected folder takes it out');
   assert.deepEqual(out.lastKept, ['eagle-folder'], 'the last one stays');
   assert.deepEqual(out.range.view.selectedFolderIds, ['mv-folder', 'eagle-folder'], '⇧-click selects the rows in between');
-  assert.deepEqual(out.menu, ['移动文件夹', '重命名 2 个项目...', '删除文件夹⌘ ⌫']);
+  assert.deepEqual(out.menu, ['复制文件夹快捷方式', '移动文件夹', '重命名 2 个项目...', '删除文件夹⌘ ⌫']);
   assert.equal(out.swatches, 9);
   assert.deepEqual(out.colors, ['mv-folder', 'eagle-folder']);
   assert.deepEqual(out.moveTargets, ['', 'locked-folder'], 'the selected folders are no target');

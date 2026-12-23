@@ -12,7 +12,7 @@ const { EagleClient } = require('./lib/eagle-client');
 const querySpec = require('./src/query-spec');
 const paneState = require('./src/pane-state');
 const eagleOrder = require('./src/eagle-order');
-const { indexedFolder } = require('./src/folder-index');
+const { indexedFolder, indexedFolderPath } = require('./src/folder-index');
 const { uniqueWindowTitles } = require('./src/window-title');
 const { buildIdentity } = require('./lib/app-identity');
 const { ThumbnailOperations } = require('./lib/thumbnail-operations');
@@ -84,6 +84,7 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 const client = new EagleClient();
+const folderShortcutStore = new FolderShortcutStore(path.join(app.getPath('userData'), 'state', 'folder-shortcuts.json'));
 // Parsing runs in worker threads, off the main process (E-02).
 const readMetadata = createMetadataWorkerReader({
   onUnavailable: error => logFault('metadata', '无法启动元数据读取线程，改在主进程读取', error)
@@ -100,6 +101,7 @@ const metadataSearchIndex = new MetadataSearchIndex({
 // info on every poll. Eagle keeps Settings in its own userData folder.
 const hub = new DataHub(client, {
   metadataSearchIndex,
+  folderShortcutStore,
   libraryProbe: { settingsPath: path.join(app.getPath('appData'), 'Eagle', 'Settings') }
 });
 const tagTally = new TagTally(client);
@@ -2523,7 +2525,7 @@ function setupIPC() {
   handleRPC('hub:view-facets', (_event, query) => hub.viewFacets(query));
   handleRPC('hub:view-ids', async (_event, { libraryPath, trash = false, ...query } = {}) => {
     if (trash) return filterTrashItems(await readTrashItems(libraryPath), query).map(item => item.id);
-    return hub.viewIds(query);
+    return hub.viewIds({ ...query, libraryPath });
   });
   handleRPC('hub:selection-summary', async (_event, { ids, libraryPath, trash = false } = {}) => {
     const list = Array.isArray(ids) ? ids : [];
@@ -2819,7 +2821,10 @@ function setupIPC() {
     return enqueueCreation(`folder:${libraryKey}:${parent || 'root'}`, async () => {
       await hub.ensureLibraryPath(libraryPath);
       const folders = await client.folderTree();
-      if (parent && !findFolder(folders, parent)) throw new Error('目标文件夹已不存在，请刷新后重试');
+      const ancestors = parent ? indexedFolderPath(folders, parent) : [];
+      if (parent && (!ancestors.length || ancestors.some(folder => folder.password))) {
+        throw new Error('目标文件夹已不存在或已加密，请刷新后重试');
+      }
       const availableName = nextAvailableName(requestedName, siblingFolders(folders, parent));
       const apiResult = await refreshLibraryAfterMutation(event, libraryPath, () => client.createFolder(availableName, parent), 'folder-create');
       const createdFolder = siblingFolders(hub.library?.path === libraryPath ? hub.library.folders : [], parent).find(folder =>
@@ -3212,7 +3217,7 @@ function setupIPC() {
     return getPinStore().get(libraryPath);
   });
   const folderShortcuts = createFolderShortcutRPC({
-    hub, broadcast, store: new FolderShortcutStore(path.join(app.getPath('userData'), 'state', 'folder-shortcuts.json'))
+    hub, broadcast, store: folderShortcutStore
   });
   handleRPC('folder-shortcuts:get', folderShortcuts.get);
   handleRPC('folder-shortcuts:create', (event, payload) => folderShortcuts.create(event, payload));
@@ -3252,8 +3257,9 @@ function setupIPC() {
     await hub.ensureLibraryPath(libraryPath);
     const result = await getFolderCoverStore().set(payload, async () => {
       await hub.ensureLibraryPath(libraryPath);
-      const folder = findFolder(await client.folderTree(), folderId);
-      if (!folder || folder.password) throw new Error('目标文件夹已不存在或已加密');
+      const ancestors = indexedFolderPath(await client.folderTree(), folderId);
+      const folder = ancestors.at(-1);
+      if (!folder || ancestors.some(entry => entry.password)) throw new Error('目标文件夹已不存在或已加密');
       if (itemId !== null) {
         const item = payload.syncToEagle ? (await client.getItems([itemId])).find(item => item.id === itemId) : await client.getItem(itemId);
         if (item?.id !== itemId || item.isDeleted || !['jpg', 'jpeg', 'png', 'webp', 'gif', 'svg', 'avif', 'bmp', 'heic', 'tif', 'tiff'].includes(String(item.ext).toLowerCase())) throw new Error('请选择一张可用的图片');

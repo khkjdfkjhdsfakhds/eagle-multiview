@@ -39,10 +39,13 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
     return { node, body, footer, cancel, status, close, setCancel: fn => { onCancel = fn; },
       lock: value => { locked = value; cancel.disabled = value; } };
   }
-  function walk(folders, parent = null, path = [], out = []) {
+  function walk(folders, parent = null, path = [], out = [], visited = new Set(), locked = false) {
     for (const folder of folders || []) {
-      out.push({ folder, parent, path: [...path, folder.name].join(' / ') });
-      walk(folder.children, folder.id, [...path, folder.name], out);
+      if (visited.has(folder.id)) continue;
+      visited.add(folder.id);
+      const protectedFolder = locked || Boolean(folder.password);
+      out.push({ folder, parent, path: [...path, folder.name].join(' / '), locked: protectedFolder });
+      walk(folder.children, folder.id, [...path, folder.name], out, visited, protectedFolder);
     }
     return out;
   }
@@ -458,19 +461,19 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
       const target = destination.parentId;
       if (!payload || payload.libraryPath !== ctx.libraryPath) return false;
       const { byId } = treeIndex(ctx.folders);
-      if (target !== null && !byId.has(target)) return false;
+      if (target !== null && (!byId.has(target) || byId.get(target).locked)) return false;
       if (payload.ids) {
         // Several folders (Eagle's moveFolders*): never onto or into one of
         // them, never as their own sibling anchor, and not where all already
         // are. MultiView's Option copy takes one folder only.
-        if (copy || !payload.ids.every(id => byId.has(id))) return false;
+        if (copy || !payload.ids.every(id => byId.has(id) && !byId.get(id).locked)) return false;
         if (destination.placement && payload.ids.includes(destination.placement.anchorId)) return false;
         if (!destination.placement && payload.ids.every(id => byId.get(id).parent === target)) return false;
         return !payload.ids.some(id => withinFolder(byId, target, id));
       }
       const source = byId.get(payload.id);
       // A copy may land right next to its source; a move onto itself is a no-op.
-      if (!source || (!copy && !destination.placement && target === payload.baseParentId)
+      if (!source || source.locked || (!copy && !destination.placement && target === payload.baseParentId)
         || (!copy && destination.placement?.anchorId === payload.id)) return false;
       return !withinFolder(byId, target, source.folder.id);
     };
@@ -480,7 +483,7 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
       const ctx = context();
       const { byId } = treeIndex(ctx.folders);
       const source = byId.get(sourceNode.dataset.folderNodeId);
-      if (!source || !ctx.libraryPath || activeDialog || moving || !canStart()) { event.preventDefault(); return; }
+      if (!source || source.locked || !ctx.libraryPath || activeDialog || moving || !canStart()) { event.preventDefault(); return; }
       activeFolderDrag = { id: source.folder.id, libraryPath: ctx.libraryPath, baseParentId: source.parent };
       // A tree row that is one of the selected folders drags them all, minus
       // any inside another selected one (it travels with that one), as Eagle.
@@ -541,13 +544,18 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
       // Release submits once; hover never writes. The source parents remain
       // frozen from dragstart rather than silently rebasing a concurrent move.
       const copy = event.altKey;
-      if (copy) {
-        setTimeout(() => copyFolder(payload.id, target.parentId, ctx, target.placement).catch(error => notify(error.message)), 0);
-        return;
-      }
-      if (moving || activeDialog || !canStart()) return;
+      if (!copy && (moving || activeDialog || !canStart())) return;
       // After the drag has ended: the move redraws the tree under the source row.
-      setTimeout(() => dropFolders(payload, target, ctx), 0);
+      setTimeout(() => {
+        const current = context();
+        if (ctx.libraryPath !== current.libraryPath || ((target.node.dataset.shortcutId || target.node.dataset.shortcutTrail)
+          && !current.folderDropTargetId?.(target.node))) {
+          notify('拖放位置已失效，请重新拖动');
+          return;
+        }
+        if (copy) copyFolder(payload.id, target.parentId, ctx, target.placement).catch(error => notify(error.message));
+        else dropFolders(payload, target, ctx);
+      }, 0);
     }, true);
     document.addEventListener('dragend', event => {
       if (!activeFolderDrag && !isFolderDrag(event)) return;
