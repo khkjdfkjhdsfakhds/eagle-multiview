@@ -253,6 +253,39 @@ test('multi-folder menu, removal, copy, and rename classify real, shortcut, and 
   state.currentView = { kind: 'folder', id: 'a', selectedFolderIds: ['a', 'b'] };
   await context.renameSelection();
 
+  // Sidebar multi-shortcut and mixed selections block Cmd+R even when focus is on body or real row,
+  // while sidebar multi-shortcut Cmd+Backspace removes shortcuts even when focus leaves #folderTree.
+  state.currentView = {
+    kind: 'folder',
+    id: 'a',
+    selectedFolderIds: ['a', 'b'],
+    selectedFolderInstances: ['folder:a', 'shortcut:sc_a']
+  };
+  context.document.activeElement = { dataset: { folderId: 'a' }, closest: sel => sel === '[data-folder-id]' ? { dataset: { folderId: 'a' } } : null };
+  assert.equal(await context.renameSelection(), false);
+
+  state.currentView = {
+    kind: 'folder',
+    id: 'a',
+    selectedFolderIds: ['a', 'b'],
+    selectedFolderInstances: ['shortcut:sc_a', 'shortcut:sc_b']
+  };
+  context.document.activeElement = null;
+  assert.equal(await context.renameSelection(), false);
+  assert.deepEqual(JSON.parse(JSON.stringify(context.shortcutForRemoval())), ['sc_a', 'sc_b']);
+
+  // Mixed active real folder + sidebar broken shortcut refuses removal as mixed rather than removing broken alone
+  state.currentView = { kind: 'folder', id: 'a' };
+  state.sidebarBrokenFolderKeys = ['shortcut:sc_broken'];
+  state.sidebarOnlyBrokenSelection = false;
+  assert.equal(context.shortcutForRemoval(), null);
+  assert.equal(context.requestFolderRemovalShortcut(), true);
+
+  // Pure broken sidebar shortcut selection removes cleanly without Eagle calls even outside #folderTree
+  state.sidebarOnlyBrokenSelection = true;
+  assert.equal(context.shortcutForRemoval(), 'sc_broken');
+  assert.equal(context.requestFolderRemovalShortcut(), true);
+
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
     ['remove-folders', ['a', 'b'], { paneId: 'pane-1', selectNext: false }],
     ['batch-rename', ['a', 'b']],
@@ -260,7 +293,9 @@ test('multi-folder menu, removal, copy, and rename classify real, shortcut, and 
     ['rename', 'a'],
     ['remove-shortcuts', ['sc_a', 'sc_b']],
     ['toast', '选中内容包含快捷方式。请分别选择文件夹，或单独移除快捷方式。'],
-    ['batch-rename', ['a', 'b']]
+    ['batch-rename', ['a', 'b']],
+    ['toast', '选中内容包含快捷方式。请分别选择文件夹，或单独移除快捷方式。'],
+    ['remove-shortcuts', 'sc_broken']
   ]);
 });
 

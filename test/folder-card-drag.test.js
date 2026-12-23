@@ -146,19 +146,9 @@ test('drag-drop, manual-order-ui, and feature-ui coordinate multi-folder and mul
   drag.writeShortcutDrag(transfer, multiShortcut);
   assert.deepEqual(drag.readShortcutDrag(transfer), multiShortcut);
 
-  // Mixed grid/sidebar shortcut drag rejects cleanly
-  const handlers = new Map();
+  // Coordinated multi-drag capture order + external drag + batch shortcut drag
   const calls = [];
   const notices = [];
-  const window = { EagleMVDragDrop: drag };
-  const document = { addEventListener: (type, handler) => handlers.set(type, handler) };
-  vm.runInNewContext(fs.readFileSync(require.resolve('../src/manual-order-ui.js'), 'utf8'), {
-    window, document, setTimeout: fn => fn()
-  });
-  vm.runInNewContext(fs.readFileSync(require.resolve('../src/feature-ui.js'), 'utf8'), {
-    window, document, setTimeout: fn => fn()
-  });
-  // Emulate combined capture order: collect all handlers in order
   const docListeners = new Map();
   const multiDoc = {
     addEventListener(type, fn) {
@@ -173,8 +163,11 @@ test('drag-drop, manual-order-ui, and feature-ui coordinate multi-folder and mul
   vm.runInNewContext(fs.readFileSync(require.resolve('../src/feature-ui.js'), 'utf8'), {
     window: win2, document: multiDoc, setTimeout: fn => fn()
   });
+  let currentGridSelection = ['f1', 'f2'];
   const folders = [
-    { id: 'f1', name: 'F1', children: [] },
+    { id: 'box', name: 'Box', children: [
+      { id: 'f1', name: 'F1', children: [{ id: 'f1c', name: 'F1Child', children: [] }] }
+    ] },
     { id: 'f2', name: 'F2', children: [] },
     { id: 'dest', name: 'Dest', children: [] }
   ];
@@ -188,7 +181,7 @@ test('drag-drop, manual-order-ui, and feature-ui coordinate multi-folder and mul
       connected: true,
       libraryPath: '/fixture.library',
       folders,
-      gridFolderSelection: () => ['f1', 'f2'],
+      gridFolderSelection: () => currentGridSelection,
       gridMixedFolderSelection: () => false,
       folderDropTargetId: n => n.dataset.folderNodeId,
       shortcutDragSource: () => multiShortcut,
@@ -205,13 +198,13 @@ test('drag-drop, manual-order-ui, and feature-ui coordinate multi-folder and mul
       parentId: null,
       scope: 'root',
       libraryPath: '/fixture.library',
-      enabled: true,
+      enabled: !currentGridSelection.includes('f1c'),
       ready: true,
       knownIds: ['f1', 'f2', 'dest'],
       revision: 0,
       sourceView: 'root'
     }),
-    begin: () => ['f1', 'f2'],
+    begin: () => currentGridSelection.includes('f1c') ? [] : currentGridSelection,
     submit: () => {},
     notify: m => notices.push(m),
     onFolderDragStart: payload => feature.setExternalFolderDrag?.(payload)
@@ -275,4 +268,15 @@ test('drag-drop, manual-order-ui, and feature-ui coordinate multi-folder and mul
   dispatch('drop', { target: destNode, dataTransfer: t2, clientX: 50, clientY: 50 });
   await new Promise(r => setTimeout(r, 10));
   assert.equal(calls.some(([op, ids, pid]) => op === 'moveShortcut' && ids.join(',') === 'sc_1,sc_2' && pid === 'dest'), true);
+
+  // Ancestor + descendant selected in search results: dragging descendant promotes outer ancestor
+  currentGridSelection = ['f1', 'f1c'];
+  const t3 = touch.createTransfer();
+  const f1cNode = makeNode({ folderNodeId: 'f1c', folderInstanceKey: 'folder:f1c' }, true);
+  dispatch('dragstart', { target: f1cNode, dataTransfer: t3, clientX: 50, clientY: 50 });
+  const promoted = JSON.parse(t3.getData(drag.FOLDER_TYPE));
+  assert.equal(promoted.id, 'f1');
+  assert.equal(promoted.ids, undefined);
+  assert.equal(promoted.baseParentId, 'box');
+  dispatch('dragend', { target: f1cNode, dataTransfer: t3 });
 });

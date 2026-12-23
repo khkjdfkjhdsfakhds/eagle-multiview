@@ -37,6 +37,8 @@ const makeTree = () => [
   folder('src1', 'SourceOne'),
   folder('src2', 'SourceTwo'),
   folder('goneTarget', 'TempGone'),
+  folder('goneSide1', 'GoneSide1'),
+  folder('goneSide2', 'GoneSide2'),
   folder('remoteHolder', 'RemoteHolder', [
     folder('r1', 'RemOne'),
     folder('r2', 'RemTwo'),
@@ -368,6 +370,14 @@ const snapshot = win => page(win, lib => window.eagleMV.getFolderShortcuts({ lib
     scroller.dispatchEvent(new PointerEvent('pointerdown', pt));
     scroller.dispatchEvent(new PointerEvent('pointerup', pt));
     assert(selectedKeys().length === 0, 'blank click did not clear folder cards');
+    // Marquee cancel restores prior multi-selected folder cards
+    card('folder:f1').click();
+    card('folder:f2').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }));
+    scroller.dispatchEvent(new PointerEvent('pointerdown', pt));
+    scroller.dispatchEvent(new PointerEvent('pointermove', { ...pt, clientX: box.left + 20, clientY: box.top + 20 }));
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    assert(selectedKeys().length === 2 && selectedKeys().includes('folder:f1') && selectedKeys().includes('folder:f2'),
+      'marquee Esc cancel did not restore prior folder card multi-selection');
     // Enter on single card enters folder
     card('folder:f3').click();
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
@@ -417,6 +427,25 @@ const snapshot = win => page(win, lib => window.eagleMV.getFolderShortcuts({ lib
     }
     document.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt }));
     const search = document.querySelector('#searchInput');
+    search.value = 'Charlie';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await until('ancestor and descendant search cards rendered', () => page(win, () => Boolean(
+    document.querySelector('#itemGrid .folder-card[data-folder-node-id="f3"]')
+      && document.querySelector('#itemGrid .folder-card[data-folder-node-id="f3c"]'))));
+  await page(win, () => {
+    const f3 = document.querySelector('#itemGrid .folder-card[data-folder-node-id="f3"]');
+    const f3c = document.querySelector('#itemGrid .folder-card[data-folder-node-id="f3c"]');
+    f3.click();
+    f3c.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }));
+    const dt = new DataTransfer();
+    f3c.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    const payload = JSON.parse(dt.getData(window.EagleMVDragDrop.FOLDER_TYPE));
+    if (payload.id !== 'f3' || payload.ids || payload.baseParentId !== 'box') {
+      throw new Error('dragging descendant of selected ancestor did not promote outer ancestor: ' + JSON.stringify(payload));
+    }
+    document.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    const search = document.querySelector('#searchInput');
     search.value = '';
     search.dispatchEvent(new Event('input', { bubbles: true }));
   });
@@ -440,13 +469,22 @@ const snapshot = win => page(win, lib => window.eagleMV.getFolderShortcuts({ lib
       throw new Error('right-clicking unselected card did not narrow selection');
     }
     hideContextMenu();
-    // Selected card right-click keeps multi menu
+    // Selected card right-click & Shift+F10 keyboard menu + ArrowDown navigation
     f1.click();
     f3.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }));
     f1.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 200, clientY: 200 }));
     if (state.contextMenu.kind !== 'folder-cards' || state.selectedFolderCards.size !== 2) {
       throw new Error('right-clicking selected card did not open folder-cards menu');
     }
+    hideContextMenu();
+    f1.focus();
+    f1.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }));
+    const rows = [...document.querySelectorAll('#contextMenu [data-context-action]:not(.disabled)')];
+    if (state.contextMenu.kind !== 'folder-cards' || rows.length < 2 || document.activeElement !== rows[0]) {
+      throw new Error('keyboard Shift+F10 did not focus first multi-folder menu item');
+    }
+    rows[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    if (document.activeElement !== rows[1]) throw new Error('ArrowDown did not advance focus in folder-cards menu');
     hideContextMenu();
   });
   const compactWeb = await startCompactWeb();
@@ -458,6 +496,9 @@ const snapshot = win => page(win, lib => window.eagleMV.getFolderShortcuts({ lib
     const f1 = document.querySelector('#itemGrid .folder-card[data-folder-node-id="f1"]');
     const f3 = document.querySelector('#itemGrid .folder-card[data-folder-node-id="f3"]');
     f1.click();
+    if (!document.querySelector('#selectionBar').classList.contains('hidden')) {
+      throw new Error('compact selection bar appeared unexpectedly for single folder card');
+    }
     f3.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }));
   });
   await until('compact selection bar visible for multi-folder', () => page(compactWeb, () => (
@@ -680,9 +721,56 @@ const snapshot = win => page(win, lib => window.eagleMV.getFolderShortcuts({ lib
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }));
   }, brokenScId);
   await until('broken shortcut removed', async () => !(await snapshot(win)).shortcuts.some(s => s.id === brokenScId));
+
+  // Duplicate-target shortcut drag rejection in search results
+  await page(win, async lib => {
+    const rev1 = state.folderShortcuts.snapshot.revision;
+    await window.eagleMV.createFolderShortcuts({ libraryPath: lib, revision: rev1, parentId: 'box', targetFolderIds: ['src1'] });
+    const rev2 = state.folderShortcuts.snapshot.revision;
+    await window.eagleMV.createFolderShortcuts({ libraryPath: lib, revision: rev2, parentId: 'dest', targetFolderIds: ['src1'] });
+  }, libraryPath);
+  await page(win, () => navigate({ kind: 'root' }));
+  await until('root ready for dup search', () => page(win, () => state.currentView.kind === 'root'));
+  await page(win, () => {
+    const search = document.querySelector('#searchInput');
+    search.value = 'SourceOne';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await until('duplicate target shortcuts rendered in search', () => page(win, () =>
+    document.querySelectorAll('#itemGrid .folder-card[data-shortcut-id]').length === 2));
+  await page(win, () => {
+    const dupCards = [...document.querySelectorAll('#itemGrid .folder-card[data-shortcut-id]')];
+    dupCards[0].click();
+    dupCards[1].dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }));
+    const dt = new DataTransfer();
+    dupCards[0].dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    const targetRow = document.querySelector('#folderTree .folder-row[data-folder-node-id="searchBoxB"]');
+    const r = targetRow.getBoundingClientRect();
+    targetRow.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: r.left + 20, clientY: r.top + r.height / 2 }));
+    targetRow.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: r.left + 20, clientY: r.top + r.height / 2 }));
+    document.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    const search = document.querySelector('#searchInput');
+    search.value = '';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await until('duplicate target collision notice shown and shortcuts unmoved', () => page(win, () =>
+    document.querySelector('#toast')?.textContent.includes('所选快捷方式指向同一原文件夹，不能放到同一位置')
+      && !state.folderShortcuts.snapshot.shortcuts.some(s => s.parentId === 'searchBoxB')));
+  await page(win, async lib => {
+    const ids = state.folderShortcuts.snapshot.shortcuts
+      .filter(s => s.targetFolderId === 'src1' && ['box', 'dest'].includes(s.parentId)).map(s => s.id);
+    if (ids.length) {
+      await window.eagleMV.removeFolderShortcuts({
+        libraryPath: lib, revision: state.folderShortcuts.snapshot.revision, shortcutIds: ids
+      });
+    }
+  }, libraryPath);
   phases.push('mixed selection guards');
 
-  // 8. Sidebar multi-select parity: Cmd+R batch rename on real folders & multi-shortcut menu + batch remove
+  // 8. Sidebar multi-select parity: Cmd+R batch rename on real folders, multi-shortcut menu + batch remove,
+  //    broken-shortcut multi-select + focus-independent Cmd+Backspace, and mixed sidebar Cmd+R guard.
+  await page(win, () => navigate({ kind: 'folder', id: 'box' }));
+  await until('box active for sidebar parity', () => page(win, () => state.currentView.id === 'box'));
   await page(win, async lib => {
     await window.eagleMV.createFolderShortcuts({
       libraryPath: lib, revision: state.folderShortcuts.snapshot.revision, parentId: 'box', targetFolderIds: ['src1', 'src2']
@@ -705,6 +793,51 @@ const snapshot = win => page(win, lib => window.eagleMV.getFolderShortcuts({ lib
   await until('sidebar batch shortcuts removed', async () => (
     (await snapshot(win)).shortcuts.filter(s => s.parentId === 'box').length === 0
   ));
+  // Sidebar broken shortcuts: Cmd-select both, inspect batch menu, focus #gridScroller, remove via Cmd+Backspace
+  await page(win, async lib => {
+    await window.eagleMV.createFolderShortcuts({
+      libraryPath: lib, revision: state.folderShortcuts.snapshot.revision, parentId: 'box', targetFolderIds: ['goneSide1', 'goneSide2']
+    });
+  }, libraryPath);
+  for (const id of ['goneSide1', 'goneSide2']) {
+    const loc = locateFolder(stateData.folders, id);
+    if (loc) loc.siblings.splice(loc.index, 1);
+  }
+  await host.hub.connect({ notify: true });
+  await until('2 broken shortcuts mounted in sidebar under box', () => page(win, () => Boolean(
+    document.querySelector('#folderTree .folder-row.folder-shortcut-unavailable[data-target-folder-id="goneSide1"]')
+      && document.querySelector('#folderTree .folder-row.folder-shortcut-unavailable[data-target-folder-id="goneSide2"]'))));
+  const writesBeforeBrokenSidebar = eagleWrites.length;
+  await page(win, () => {
+    const brokenRow = targetId => document.querySelector(
+      `#folderTree .folder-row.folder-shortcut-unavailable[data-target-folder-id="${targetId}"]`
+    );
+    brokenRow('goneSide1').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }));
+    brokenRow('goneSide2').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }));
+    const rows = [brokenRow('goneSide1'), brokenRow('goneSide2')];
+    if (!rows.every(r => r.classList.contains('active'))) throw new Error('broken sidebar rows not highlighted active');
+    // Mixing with real folder box shows mixed notice, then Cmd-toggling box back leaves pure broken shortcuts
+    const boxBtn = () => document.querySelector('#folderTree .folder-row[data-folder-node-id="box"]');
+    boxBtn().dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }));
+    document.body.focus();
+    // Cmd+R while mixed must NOT open rename dialog
+    renameSelection();
+    if (document.querySelector('dialog[open]')) throw new Error('mixed sidebar Cmd+R opened rename dialog');
+    boxBtn().dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }));
+    brokenRow('goneSide1').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 200 }));
+    const removeBtn = document.querySelector('#contextMenu [data-context-action="remove-folder-shortcuts"]');
+    if (!removeBtn || !removeBtn.textContent.includes('移除 2 个快捷方式')) {
+      throw new Error('broken sidebar batch remove menu missing: ' + document.querySelector('#contextMenu').innerHTML);
+    }
+    hideContextMenu();
+    document.querySelector('#gridScroller').focus();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', metaKey: true, bubbles: true, cancelable: true }));
+  });
+  await until('sidebar broken shortcuts batch removed outside #folderTree', async () => {
+    const snap = await snapshot(win);
+    return !snap.shortcuts.some(s => ['goneSide1', 'goneSide2'].includes(s.targetFolderId));
+  });
+  assert.equal(eagleWrites.length, writesBeforeBrokenSidebar, 'broken sidebar shortcut removal touched Eagle');
   await page(win, () => {
     const src1Row = document.querySelector('#folderTree .folder-row[data-folder-node-id="src1"]');
     const src2Row = document.querySelector('#folderTree .folder-row[data-folder-node-id="src2"]');

@@ -560,11 +560,16 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
         notify('请分别选择真实文件夹或快捷方式');
         return;
       }
-      if (api.moveFolders && selection.length > 1 && selection.includes(source.folder.id)
+      if (selection.length > 1 && selection.includes(source.folder.id)
         && (sourceNode.matches?.('.folder-node > .folder-row') || fromGridCard)) {
         const picked = new Set(selection);
         const outer = selection.filter(id => { for (let parent = byId.get(id).parent; parent; parent = byId.get(parent)?.parent) if (picked.has(parent)) return false; return true; });
-        if (outer.length > 1) {
+        if (outer.length === 1 && outer[0] !== source.folder.id) {
+          const lead = byId.get(outer[0]);
+          if (lead && !lead.locked) {
+            activeFolderDrag = { id: lead.folder.id, libraryPath: ctx.libraryPath, baseParentId: lead.parent };
+          }
+        } else if (api.moveFolders && outer.length > 1) {
           const ids = fromTreeRow ? sidebarOrder(ctx, outer) : outer;
           Object.assign(activeFolderDrag, { ids, baseParentIds: ids.map(id => byId.get(id).parent) });
         }
