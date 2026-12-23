@@ -1,0 +1,132 @@
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.EagleMVFolderShortcuts = factory();
+})(globalThis, function () {
+  'use strict';
+
+  const reserved = new Set(['__proto__', 'constructor', 'prototype']);
+  const safeId = id => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id) && !reserved.has(id);
+  const safeEndpoint = id => id === null || safeId(id);
+  const safeRevision = value => Number.isSafeInteger(value) && value >= 0;
+  const folderInstanceKey = (id, prefix) => prefix ? `${prefix}/folder:${id}` : `folder:${id}`;
+  const shortcutInstanceKey = (id, prefix) => prefix ? `${prefix}/shortcut:${id}` : `shortcut:${id}`;
+
+  function acceptsSnapshot(scope, snapshot) {
+    return Boolean(snapshot && scope.libraryPath && scope.libraryPath === snapshot.libraryPath
+      && (!scope.hubInstance || scope.hubInstance === snapshot.hubInstance)
+      && safeRevision(snapshot.revision) && Array.isArray(snapshot.shortcuts)
+      && (!scope.snapshot || snapshot.revision >= scope.snapshot.revision));
+  }
+
+  function validRecord(record, revision) {
+    return Boolean(record && safeId(record.id) && record.id.startsWith('sc_') && safeId(record.targetFolderId)
+      && safeEndpoint(record.parentId) && safeEndpoint(record.beforeFolderId)
+      && safeRevision(record.createdRevision) && record.createdRevision > 0
+      && safeRevision(record.modifiedRevision) && record.modifiedRevision >= record.createdRevision
+      && record.modifiedRevision <= revision);
+  }
+
+  function buildModel(folders, records = []) {
+    const canonical = new Map();
+    const edges = new Map();
+    const activeEdges = new Map();
+    const status = new Map();
+    const byParent = new Map();
+    const stack = (folders || []).slice().reverse().map(folder => ({ folder, parentId: null }));
+    while (stack.length) {
+      const { folder, parentId } = stack.pop();
+      if (!safeId(folder?.id) || canonical.has(folder.id)) continue;
+      const locked = Boolean(folder.password || canonical.get(parentId)?.locked);
+      canonical.set(folder.id, { folder, parentId, locked });
+      if (!edges.has(parentId)) edges.set(parentId, []);
+      edges.get(parentId).push(folder.id);
+      for (let i = (folder.children?.length || 0) - 1; i >= 0; i -= 1) {
+        stack.push({ folder: folder.children[i], parentId: folder.id });
+      }
+    }
+
+    function reachable(from, neighbors, stopAt) {
+      const pending = [from];
+      const visited = new Set();
+      while (pending.length) {
+        const id = pending.pop();
+        if (visited.has(id)) continue;
+        visited.add(id);
+        if (id === stopAt) break;
+        for (const next of neighbors(id)) pending.push(next);
+      }
+      return visited;
+    }
+
+    function* childrenOf(id) {
+      yield* edges.get(id) || [];
+      yield* activeEdges.get(id) || [];
+    }
+
+    function createsCycle(targetId, parentId) {
+      return reachable(targetId, childrenOf, parentId).has(parentId);
+    }
+
+    function evaluate(targetId, parentId, hasCycle = createsCycle) {
+      const target = canonical.get(targetId);
+      const parent = canonical.get(parentId);
+      if (!target) return { kind: 'broken-target', reason: '原文件夹已失效' };
+      if (parentId !== null && !parent) return { kind: 'broken-parent', reason: '挂载文件夹已失效' };
+      if (target.locked || parent?.locked) return { kind: 'locked', reason: '受密码保护' };
+      if (targetId === parentId) return { kind: 'conflict', reason: '同一文件夹' };
+      if (target.parentId === parentId) return { kind: 'conflict', reason: '目标已是直属子文件夹' };
+      if (activeEdges.get(parentId)?.has(targetId)) return { kind: 'conflict', reason: '已有同一快捷方式' };
+      if (parentId !== null && hasCycle(targetId, parentId)) return { kind: 'conflict', reason: '会形成循环' };
+      return { ok: true, kind: 'active' };
+    }
+
+    const ordered = records.filter(record => validRecord(record, Number.MAX_SAFE_INTEGER));
+    ordered.slice().sort((a, b) => a.createdRevision - b.createdRevision || a.id.localeCompare(b.id)).forEach(record => {
+      if (status.has(record.id)) return;
+      const result = evaluate(record.targetFolderId, record.parentId);
+      status.set(record.id, result);
+      if (!result.ok) return;
+      if (!activeEdges.has(record.parentId)) activeEdges.set(record.parentId, new Set());
+      activeEdges.get(record.parentId).add(record.targetFolderId);
+    });
+    for (const record of ordered) {
+      if (record.parentId !== null && !canonical.has(record.parentId)) continue;
+      if (!byParent.has(record.parentId)) byParent.set(record.parentId, []);
+      byParent.get(record.parentId).push(record);
+    }
+
+    function path(id) {
+      const result = [];
+      while (canonical.has(id)) {
+        const entry = canonical.get(id);
+        result.push(entry.folder);
+        id = entry.parentId;
+      }
+      return result.reverse();
+    }
+
+    function pickerEvaluator(fixedId, fromSource) {
+      if (fromSource) {
+        const descendants = reachable(fixedId, childrenOf);
+        return parentId => evaluate(fixedId, parentId, (_targetId, parent) => descendants.has(parent));
+      }
+      const reverseShortcuts = new Map();
+      for (const [parentId, targets] of activeEdges) {
+        for (const targetId of targets) {
+          if (!reverseShortcuts.has(targetId)) reverseShortcuts.set(targetId, []);
+          reverseShortcuts.get(targetId).push(parentId);
+        }
+      }
+      const ancestors = reachable(fixedId, function* (id) {
+        const entry = canonical.get(id);
+        if (entry) yield entry.parentId;
+        yield* reverseShortcuts.get(id) || [];
+      });
+      return targetId => evaluate(targetId, fixedId, target => ancestors.has(target));
+    }
+
+    return { canonical, status, evaluate, pickerEvaluator, path, children: id => byParent.get(id) || [] };
+  }
+
+  return { safeId, safeEndpoint, safeRevision, acceptsSnapshot, validRecord, buildModel, folderInstanceKey, shortcutInstanceKey };
+});

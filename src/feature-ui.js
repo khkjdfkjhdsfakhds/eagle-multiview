@@ -413,6 +413,7 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
       return rect.height && event.clientY >= rect.bottom && event.clientY <= rect.bottom + 20 ? row : null;
     };
     const destination = (event, ctx) => {
+      if (event.target.closest?.('[data-shortcut-id]')) return null;
       let node = event.target.closest?.('[data-folder-node-id], [data-folder-node-root], [data-crumb-folder-id], [data-crumb-root]');
       // The space immediately below the final visible child is its after slot.
       if (!node && event.target.closest?.('#folderTree')) node = rowEndingAbove(event);

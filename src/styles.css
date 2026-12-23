@@ -3465,6 +3465,38 @@ html:where(.touch-ui) { -webkit-tap-highlight-color: transparent; }
 .feature-dialog button[data-feature-submit]:hover:not(:disabled) { background: var(--accent); color: white; filter: brightness(1.07); }
 .feature-dialog button:disabled { opacity: .5; cursor: default; }
 .feature-status { color: #b8cde4; font-size: 13px; min-height: 18px; }
+.folder-shortcut-badge {
+  display: block;
+  width: 15px;
+  height: 15px;
+  color: var(--accent-text, #86bcff);
+  background: var(--panel);
+  border-radius: 4px;
+}
+.folder-icon:has(.folder-shortcut-badge) { position: relative; }
+.folder-icon .folder-shortcut-badge { position: absolute; top: 7px; left: 6px; width: 12px; height: 12px; }
+.folder-thumbnail .folder-shortcut-badge { position: absolute; bottom: 6px; left: 6px; width: 22px; height: 22px; padding: 2px; }
+.folder-shortcut-unavailable .folder-name, .folder-shortcut-unavailable .folder-meta { color: var(--muted); }
+.folder-shortcut-picker h2 { margin-bottom: 8px; }
+#folderShortcutPickerEndpoint { margin: 0 0 12px; color: var(--muted); }
+.folder-shortcut-picker-rows { margin-top: 8px; max-height: min(42dvh, 360px); overflow: auto; }
+.folder-shortcut-picker-rows button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.folder-shortcut-picker-rows button span { min-width: 0; }
+.folder-shortcut-picker-rows button[aria-pressed="true"] { background: var(--accent); color: white; }
+.folder-shortcut-picker-rows button[aria-disabled="true"] { color: var(--muted); cursor: default; }
+:where(.touch-ui) .folder-shortcut-picker-rows button,
+:where(.touch-ui) .folder-shortcut-picker .feature-footer button { min-height: 44px; }
 /* Eagle's batch rename: the settings beside a 原名称 / 新名称 preview. */
 .batch-rename-dialog { width: min(760px, calc(100vw - 32px)); position: relative; }
 .batch-rename-layout { display: grid; grid-template-columns: minmax(0, 260px) minmax(0, 1fr); gap: 16px; min-height: 0; }

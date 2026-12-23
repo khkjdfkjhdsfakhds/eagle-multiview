@@ -22,6 +22,8 @@ const { SiteImportSessions } = require('./lib/site-import-session');
 const { DataHub, folderExtendTags } = require('./lib/data-hub');
 const { PinStore } = require('./lib/pin-store');
 const { FolderCoverStore } = require('./lib/folder-cover-store');
+const { FolderShortcutStore } = require('./lib/folder-shortcut-store');
+const { createFolderShortcutRPC } = require('./lib/folder-shortcut-rpc');
 const { ManualOrderStore, orderKey } = require('./lib/manual-order-store');
 const { SupplementalItemStore } = require('./lib/supplemental-item-store');
 const { readText, saveText } = require('./lib/text-file-service');
@@ -3194,6 +3196,12 @@ function setupIPC() {
     await hub.ensureLibraryPath(libraryPath);
     return getPinStore().get(libraryPath);
   });
+  const folderShortcuts = createFolderShortcutRPC({
+    hub, broadcast, store: new FolderShortcutStore(path.join(app.getPath('userData'), 'state', 'folder-shortcuts.json'))
+  });
+  handleRPC('folder-shortcuts:get', folderShortcuts.get);
+  handleRPC('folder-shortcuts:create', folderShortcuts.create);
+  handleRPC('folder-shortcuts:remove', folderShortcuts.remove);
   handleRPC('folder-covers:get', async (_event, { libraryPath }) => {
     await hub.ensureLibraryPath(libraryPath);
     return getFolderCoverStore().get(libraryPath);

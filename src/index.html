@@ -533,8 +533,21 @@
   <script src="vendor/pinyinlite_full.min.js"></script>
   <script src="quick-switch.js"></script>
   <script src="add-to-folder.js"></script>
+  <dialog id="folderShortcutPicker" class="feature-dialog folder-shortcut-picker" aria-labelledby="folderShortcutPickerTitle">
+    <h2 id="folderShortcutPickerTitle"></h2>
+    <p id="folderShortcutPickerEndpoint"></p>
+    <input id="folderShortcutPickerSearch" type="search" placeholder="搜索文件夹名称、路径或拼音" aria-label="搜索文件夹名称、路径或拼音" autocomplete="off">
+    <div id="folderShortcutPickerRows" class="folder-shortcut-picker-rows" role="group" aria-label="文件夹"></div>
+    <p id="folderShortcutPickerStatus" class="feature-status" role="status"></p>
+    <div class="feature-footer">
+      <button type="button" id="folderShortcutPickerRetry" hidden>重试读取</button>
+      <button type="button" id="folderShortcutPickerCancel">取消</button>
+      <button type="button" id="folderShortcutPickerConfirm" data-feature-submit>确认</button>
+    </div>
+  </dialog>
   <script src="folder-index.js"></script>
   <script src="folder-navigation.js"></script>
+  <script src="folder-shortcuts.js"></script>
   <script src="eagle-logical-path.js"></script>
   <script src="pane-layout-popover-position.js"></script>
   <script src="context-menu-position.js"></script>
