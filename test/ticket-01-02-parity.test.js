@@ -32,6 +32,16 @@ test("Ticket 02: generation metadata styling enables text selection and cursor t
 });
 
 test("Ticket 02: copy shortcut preserves native text copying when text is selected", () => {
-  assert.ok(rendererSource.includes("hasTextSelection"));
-  assert.match(rendererSource, /if \(!hasTextSelection\) \{[\s\S]*?copySelectedFiles/);
+  const textSelection = rendererSource.match(/^function workspaceTextSelected\(\) \{[\s\S]*?^\}/m)?.[0];
+  assert.ok(textSelection?.includes("const selection = window.getSelection?.();"));
+  assert.ok(textSelection.includes("return Boolean(selection && !selection.isCollapsed && selection.toString().length > 0);"));
+
+  const keydownCopy = rendererSource.match(/event\.key\.toLowerCase\(\) === 'c'\) \{[\s\S]*?^    \}/m)?.[0];
+  assert.match(keydownCopy, /workspaceTextSelected\(\)\) return;[\s\S]*?copySelectedFiles\(copyIds\)/);
+
+  const menuFocus = rendererSource.match(/^window\.eagleMVMenuFocus = \(\) => \{[\s\S]*?^\};/m)?.[0];
+  assert.ok(menuFocus?.includes("const textSelected = workspaceTextSelected();"));
+  assert.ok(menuFocus.includes("nativeCopy: editable || textSelected"));
+  const menuCopy = rendererSource.match(/case 'copy-items': \{[\s\S]*?^    \}/m)?.[0];
+  assert.match(menuCopy, /if \(window\.eagleMVMenuFocus\(\)\.nativeCopy \|\| blockingSurfaceOpen\(\)\) return;[\s\S]*?copySelectedFiles\(ids\)/);
 });

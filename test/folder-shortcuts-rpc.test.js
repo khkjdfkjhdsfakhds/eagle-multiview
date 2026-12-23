@@ -316,6 +316,44 @@ test('main IPC rejects stale trees and switched libraries while preserving Eagle
   assert.deepEqual(await fs.readdir(libraryPath), ['metadata.json']);
 });
 
+test('shortcut create and move survive an unchanged poll between validation and commit', async t => {
+  const { main, libraryPath, rpc, file, setFolders } = await fixture(t);
+  const { hub, client } = main;
+  let modificationTime = 1;
+  client.libraryInfo = async () => ({ path: libraryPath, modificationTime });
+  await hub.connect();
+  hub.fullReadIntervalMs = 0;
+  const store = hub.folderShortcutStore;
+  const mutate = store.mutate.bind(store);
+  let changeTreeAfterValidation = false;
+  t.mock.method(store, 'mutate', (key, revision, change, beforeCommit) => mutate(key, revision,
+    async (current, nextRevision) => {
+      const result = await change(current, nextRevision);
+      if (changeTreeAfterValidation) {
+        modificationTime += 1;
+        setFolders([{ id: 'parent', children: [{ id: 'nested' }, { id: 'other', name: 'Renamed' }] }]);
+      }
+      await hub.poll();
+      return result;
+    }, beforeCommit));
+
+  const commitRevision = hub.snapshotCommitRevision;
+  const input = { libraryPath, revision: 0, parentId: null, targetFolderIds: ['nested'] };
+  const created = await rpc('create', input);
+  assert.equal(created.revision, 1);
+  assert.equal(hub.snapshotCommitRevision, commitRevision);
+  const moved = await rpc('move', { libraryPath, revision: 1, shortcutId: created.affected[0].id,
+    baseParentId: null, parentId: 'other', placement: { position: 'append' } });
+  assert.equal(moved.revision, 2);
+  assert.equal(moved.affected[0].parentId, 'other');
+  assert.equal(hub.snapshotCommitRevision, commitRevision);
+
+  changeTreeAfterValidation = true;
+  await assert.rejects(rpc('create', { ...input, revision: 2, targetFolderIds: ['other'] }), /Eagle 文件夹已更新，请重新预览/);
+  assert.equal(hub.snapshotCommitRevision, commitRevision + 1);
+  assert.deepEqual(await new FolderShortcutStore(file).get(libraryPath), { revision: 2, shortcuts: moved.shortcuts });
+});
+
 test('cleanup previews only missing endpoints and commits the exact freshly confirmed set', async t => {
   const { main, libraryPath, metadata, file, events, rpc, setFolders, setIncompletePage, eagleCalls,
     switchDuringTreeRead, resetActiveLibrary } = await fixture(t);

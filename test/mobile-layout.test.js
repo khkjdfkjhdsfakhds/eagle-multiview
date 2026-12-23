@@ -47,7 +47,8 @@ test('touch pointers tap to select, tap the selection to open, long-press to add
   assert.ok(clickHandler.includes('if (state.selected.size === 1 && state.selected.has(id)) {\n          openPreview(id);'), 'a tap on the only selected item opens the preview');
   assert.ok(clickHandler.includes('selectItem(id);'), 'a tap on any other item replaces the selection');
   assert.ok(!clickHandler.includes('selectItem(id, true)'), 'taps no longer toggle; long-press adds');
-  assert.ok(clickHandler.includes("if (touch && state.selectedFolderCard === folderId && !state.selected.size) { enterFolderFromGrid(folderId); return; }"), 'a tap on the selected folder card enters it through the search-exiting path');
+  assert.ok(clickHandler.includes('const key = folder.dataset.folderInstanceKey;'), 'folder taps use the card instance key');
+  assert.ok(clickHandler.includes('if (touch && folderCardInstanceKey(state.selectedFolderCard) === key && !state.selected.size) { enterFolderFromGrid(key); return; }'), 'a tap on the selected folder card enters it through the search-exiting path');
   assert.ok(renderer.includes('if (selectItem(id, true) && before === 1)'), 'long-press adds to a live selection');
   assert.ok(renderer.includes("if (Date.now() - lastTouchGridTapAt < 600) return;"), 'the dblclick after a touch double-tap does not open twice');
   assert.ok(styles.includes('html:where(.touch-ui) { -webkit-tap-highlight-color: transparent; }'), 'no WebView tap flash over the grid');

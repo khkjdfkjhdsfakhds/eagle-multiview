@@ -44,7 +44,9 @@ test('delete on a shortcut card or focused shortcut only removes the local recor
   assert.equal(context.requestFolderRemovalShortcut(), true);
   document.activeElement = null;
   assert.equal(context.requestFolderRemovalShortcut(), true);
-  assert.deepEqual(calls, [['shortcut', 'sc_2'], ['shortcut', 'sc_broken'], ['Eagle folder', 'real']]);
+  state.selectedFolderCard = 'real';
+  assert.equal(context.requestFolderRemovalShortcut(), true);
+  assert.deepEqual(calls, [['shortcut', 'sc_2'], ['shortcut', 'sc_broken'], ['Eagle folder', 'real'], ['Eagle folder', 'real']]);
 });
 
 test('bulk removal refuses mixed input and a mixed sidebar selection before looking up real folders', async () => {
@@ -92,7 +94,7 @@ test('a broken grid card and tree row can only be selected as shortcuts', () => 
     eagleIcon: () => '',
     folderTreeToggle: () => ''
   });
-  loadFunctions(context, ['folderShortcutRowHTML', 'folderShortcutCardMarkup', 'shortcutAttributes',
+  loadFunctions(context, ['folderCardInstanceKey', 'folderShortcutRowHTML', 'folderShortcutCardMarkup', 'shortcutAttributes',
     'folderShortcutBadge', 'shortcutPresentation', 'folderTrailAttribute', 'folderDropTargetId']);
   const [entry] = model.shortcutEntries(null);
   for (const html of [context.folderShortcutCardMarkup(entry), context.folderShortcutRowHTML(entry, false, false)]) {

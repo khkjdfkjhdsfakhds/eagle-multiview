@@ -588,7 +588,7 @@ function createPaneState(id, source = state, { inheritCurrentViewOnly = false } 
     currentView,
     history: fresh ? [] : [...(source.history || [])],
     historyIndex: fresh ? -1 : (Number.isInteger(source.historyIndex) ? source.historyIndex : -1),
-    selectedFolderCard: fresh ? null : (source.selectedFolderCard || null),
+    selectedFolderCard: fresh ? null : normalizeFolderCardSelection(source.selectedFolderCard),
     dragDepth: 0,
     draggingItemIds: null,
     scrollTop: fresh ? 0 : (Number(source.scrollTop) || 0),
@@ -3251,8 +3251,9 @@ function togglePanel(panel) {
 function updateCardSelectionStyles() {
   const root = paneRoot();
   if (!root) return;
+  const selectedFolderKey = folderCardInstanceKey(state.selectedFolderCard);
   for (const card of root.querySelectorAll('#itemGrid .folder-card')) {
-    card.classList.toggle('selected', card.dataset.folderInstanceKey === state.selectedFolderCard);
+    card.classList.toggle('selected', card.dataset.folderInstanceKey === selectedFolderKey);
   }
   for (const card of root.querySelectorAll('#itemGrid .item-card')) {
     card.classList.toggle('selected', state.selected.has(card.dataset.id));
@@ -3365,16 +3366,17 @@ function clearSelection() {
   return true;
 }
 
-function selectFolderCard(id) {
+function selectFolderCard(key) {
   if (!confirmDiscardChanges()) return false;
-  state.selectedFolderCard = id;
+  const selected = normalizeFolderCardSelection(key);
+  state.selectedFolderCard = selected;
   state.selected.clear();
   updateCardSelectionStyles();
   renderInspector();
   const paneId = state.activePaneId;
   requestAnimationFrame(() => {
-    if (state.activePaneId === paneId && state.selectedFolderCard === id) {
-      paneQuery(paneId, `.folder-card[data-folder-instance-key="${CSS.escape(id)}"]`)?.focus();
+    if (selected && state.activePaneId === paneId && state.selectedFolderCard === selected) {
+      paneQuery(paneId, `.folder-card[data-folder-instance-key="${CSS.escape(folderCardInstanceKey(state.selectedFolderCard))}"]`)?.focus();
     }
   });
   return true;
@@ -3387,7 +3389,8 @@ function focusSelectedCard() {
   if (focusedCard && root?.contains(focusedCard) && state.selected.size > 1 && focusedId && state.selected.has(focusedId)) {
     return focusedCard;
   }
-  const selectedFolder = state.selectedFolderCard && root?.querySelector(`.folder-card[data-folder-instance-key="${CSS.escape(state.selectedFolderCard)}"]`);
+  const selectedFolderKey = folderCardInstanceKey(state.selectedFolderCard);
+  const selectedFolder = selectedFolderKey && root?.querySelector(`.folder-card[data-folder-instance-key="${CSS.escape(selectedFolderKey)}"]`);
   const selectedItemId = state.selected.size === 1 ? [...state.selected][0] : null;
   const selectedItem = selectedItemId && root?.querySelector(`.item-card[data-id="${CSS.escape(selectedItemId)}"]`);
   return selectedFolder || selectedItem || null;
@@ -3617,7 +3620,7 @@ function folderCardMarkup(folder, { path = false, entry } = {}) {
     ? folderShortcutModel().resolveTrail(entry.view).entries.map(segment => segment.folder?.name)
     : findFolderPath(state.library?.folders, folder.id).map(segment => segment.name)).join(' / ') : '';
   const key = entry?.key || folderInstanceKey(folder.id);
-  return `<article class="folder-card ${state.selectedFolderCard === key ? 'selected' : ''}" data-open-folder="${escapeHTML(folder.id)}" data-folder-id="${escapeHTML(folder.id)}" data-folder-node-id="${escapeHTML(folder.id)}" data-folder-instance-key="${escapeHTML(key)}"${folderTrailAttribute(entry?.view)} draggable="true" tabindex="0"${where ? ` title="${escapeHTML(where)}"` : ''}>
+  return `<article class="folder-card ${folderCardInstanceKey(state.selectedFolderCard) === key ? 'selected' : ''}" data-open-folder="${escapeHTML(folder.id)}" data-folder-id="${escapeHTML(folder.id)}" data-folder-node-id="${escapeHTML(folder.id)}" data-folder-instance-key="${escapeHTML(key)}"${folderTrailAttribute(entry?.view)} draggable="true" tabindex="0"${where ? ` title="${escapeHTML(where)}"` : ''}>
     <div class="folder-thumbnail">
       <span class="folder-sheet folder-sheet-back" aria-hidden="true"></span>
       <span class="folder-sheet folder-sheet-middle" aria-hidden="true"></span>
@@ -3666,7 +3669,7 @@ function folderShortcutCardMarkup({ shortcut: record, key, view }, searched = fa
   const { target, active, name, reason, title } = shortcutPresentation(record);
   const placement = searched && view ? folderShortcutModel().resolveTrail(view).entries.map(entry => entry.folder.name).join(' / ') : '';
   const label = placement ? `${placement} · ${title}` : title;
-  return `<article class="folder-card ${state.selectedFolderCard === key ? 'selected' : ''} ${active ? '' : 'folder-shortcut-unavailable'}" data-open-folder="${escapeHTML(key)}" ${shortcutAttributes(record, key, label)}${folderTrailAttribute(view)} draggable="${Boolean(active)}" tabindex="0" aria-label="${escapeHTML(label)}">
+  return `<article class="folder-card ${folderCardInstanceKey(state.selectedFolderCard) === key ? 'selected' : ''} ${active ? '' : 'folder-shortcut-unavailable'}" data-open-folder="${escapeHTML(key)}" ${shortcutAttributes(record, key, label)}${folderTrailAttribute(view)} draggable="${Boolean(active)}" tabindex="0" aria-label="${escapeHTML(label)}">
     <div class="folder-thumbnail">
       <span class="folder-sheet folder-sheet-back" aria-hidden="true"></span>
       <span class="folder-sheet folder-sheet-middle" aria-hidden="true"></span>
@@ -4443,8 +4446,8 @@ function renderGrid({ preserveScroll = true } = {}) {
   // so it shows every loaded item (perf item 13).
   const items = state.sort === 'manual' && !virtualGridEnabled ? orderedItems.slice(0, activePane()?.manualRenderLimit || SORT_FETCH_CAP) : orderedItems;
   const folders = visibleFolderCards();
-  const selectedShortcutId = shortcutIdForCard(state.selectedFolderCard);
-  if (selectedShortcutId && !folders.some(entry => entry.key === state.selectedFolderCard)) {
+  const selectedFolderKey = folderCardInstanceKey(state.selectedFolderCard);
+  if (shortcutIdForCard(selectedFolderKey) && !folders.some(entry => entry.key === selectedFolderKey)) {
     state.selectedFolderCard = null;
     if (!renderingBackgroundPane() && !state.selected.size) renderInspector();
   }
@@ -5883,7 +5886,7 @@ async function refresh({ reset = true, preserveScroll = true, paneId = state.act
   const currentView = { ...pane.currentView };
   const query = paneItemQuery(pane, currentView);
   const queryKey = JSON.stringify(query);
-  if (!reset && pane.itemQueryKey !== queryKey) return;
+  if (!reset && pane.itemQueryKey && pane.itemQueryKey !== queryKey) return;
   const refreshToken = ++pane.refreshToken;
   pane.loading = true;
   withActivePane(paneId, () => $('#loadIndicator').classList.remove('hidden'));
@@ -7487,7 +7490,7 @@ function clickWithin(event, selector) {
 }
 
 function blockingSurfaceOpen() {
-  return Boolean(document.querySelector('.web-copy-dialog[open], .feature-dialog[open]')) ||
+  return Boolean(document.querySelector('.web-copy-dialog[open], .feature-dialog[open], .shortcut-dialog[open]')) ||
     ['#folderDialog', '#trashDialog', '#duplicateDialog', '#contextMenu', '#webAccessDialog', '#addToFolderDialog']
     .some(selector => !$(selector).classList.contains('hidden'));
 }
@@ -9154,11 +9157,25 @@ function navigate(view, { record = true, refreshView = true, skipDiscard = false
 }
 
 function enterFolderFromGrid(key) {
-  const card = paneRoot()?.querySelector(`.folder-card[data-folder-instance-key="${CSS.escape(key)}"]`);
+  const instanceKey = folderCardInstanceKey(key);
+  if (!instanceKey) return false;
+  const card = paneRoot()?.querySelector(`.folder-card[data-folder-instance-key="${CSS.escape(instanceKey)}"]`);
   if (!card) return false;
   if (card.dataset.shortcutId || card.dataset.shortcutTrail) return enterFolderInstance(card, { exitSearch: true });
   const { folderId } = card.dataset;
   return navigate({ kind: 'folder', id: folderId }, { exitSearch: true });
+}
+
+// Keep real folder selections as Eagle IDs and retain the full path through a shortcut.
+function normalizeFolderCardSelection(key) {
+  if (typeof key === 'string' && key.startsWith('folder:')) return key.slice('folder:'.length);
+  return key || null;
+}
+
+function folderCardInstanceKey(selected) {
+  if (!selected) return null;
+  if (selected.startsWith('shortcut:') || selected.startsWith('folder:')) return selected;
+  return folderInstanceKey(selected);
 }
 
 function shortcutIdForCard(key) {
@@ -9167,8 +9184,10 @@ function shortcutIdForCard(key) {
 }
 
 function realFolderIdForCard(key) {
-  const segment = typeof key === 'string' ? key.split('/').at(-1) : null;
-  return segment?.startsWith('folder:') ? segment.slice('folder:'.length) : null;
+  if (typeof key !== 'string' || !key || shortcutIdForCard(key)) return null;
+  const segment = key.split('/').at(-1);
+  if (segment.startsWith('folder:')) return segment.slice('folder:'.length);
+  return !key.includes(':') && !key.includes('/') ? key : null;
 }
 
 function selectionHasShortcuts(keys = []) {
@@ -11687,7 +11706,7 @@ function copySelectedFolderShortcut(event) {
     const key = row.dataset.folderInstanceKey;
     keys = selected.includes(key) ? selected : [key];
   } else if (focus === document.body || focus?.matches('#gridScroller, .folder-card, #folderTree')) {
-    if (state.selectedFolderCard) keys = [state.selectedFolderCard];
+    if (state.selectedFolderCard) keys = [folderCardInstanceKey(state.selectedFolderCard)];
     else if (selected.length) keys = selected;
     else if (state.folderSelectionAnchor && state.folderSelectionAnchor === folderViewInstanceKey(state.currentView)) {
       keys = [state.folderSelectionAnchor];
@@ -11817,7 +11836,7 @@ function closeFolderShortcutPasteTarget() {
 function openFolderShortcutPasteTarget(parentId, scope, data, importTarget) {
   closeFolderShortcutPasteTarget();
   const dialog = document.createElement('dialog');
-  dialog.className = 'feature-dialog folder-shortcut-paste-dialog';
+  dialog.className = 'shortcut-dialog folder-shortcut-paste-dialog';
   dialog.setAttribute('aria-label', '粘贴快捷方式');
   const hint = document.createElement('p');
   hint.textContent = '请使用系统粘贴快捷键，或长按下方输入框选择“粘贴”。';
@@ -12483,7 +12502,7 @@ async function revealCreatedFolder({ paneId, viewKey, libraryPath, parentId, id 
   pane.selected.clear();
   setSubfoldersCollapsed(false);
   const cardKey = folderInstanceKey(id, trailKey(pane.currentView.shortcutTrail));
-  pane.selectedFolderCard = cardKey;
+  pane.selectedFolderCard = normalizeFolderCardSelection(cardKey);
   withActivePane(paneId, () => {
     // The ordering reconciliation emits a second library snapshot. Its
     // refresh preserves the old viewport (often the bottom of a long list),
@@ -12495,7 +12514,7 @@ async function revealCreatedFolder({ paneId, viewKey, libraryPath, parentId, id 
     renderInspector();
   });
   requestAnimationFrame(() => {
-    if (state.activePaneId !== paneId || descriptorKey(pane.currentView) !== viewKey || pane.selectedFolderCard !== cardKey) return;
+    if (state.activePaneId !== paneId || descriptorKey(pane.currentView) !== viewKey || folderCardInstanceKey(pane.selectedFolderCard) !== cardKey) return;
     const card = paneQuery(paneId, `.folder-card[data-folder-instance-key="${CSS.escape(cardKey)}"]`);
     card?.focus({ preventScroll: true });
     card?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -12504,7 +12523,7 @@ async function revealCreatedFolder({ paneId, viewKey, libraryPath, parentId, id 
     // the pre-creation bottom offset.
     for (const delay of [80, 260, 700]) setTimeout(() => {
       const current = paneQuery(paneId, '#gridScroller');
-      if (current && pane.selectedFolderCard === cardKey) { current.scrollTop = 0; pane.scrollTop = 0; }
+      if (current && folderCardInstanceKey(pane.selectedFolderCard) === cardKey) { current.scrollTop = 0; pane.scrollTop = 0; }
     }, delay);
   });
   return true;
@@ -14333,7 +14352,7 @@ function bindMarqueeSelection(paneId, scroller) {
       startClientY: event.clientY,
       origin: contentPoint(event),
       base: new Set(state.selected),
-      baseFolderCard: state.selectedFolderCard,
+      baseFolderCard: normalizeFolderCardSelection(state.selectedFolderCard),
       additive: event.metaKey || event.ctrlKey || event.shiftKey,
       started: false,
       rectEl: null,
@@ -14753,9 +14772,9 @@ function bindPaneEvents(paneId) {
     // only selection opens it. Long-press adds to the selection.
     const folder = event.target.closest('.folder-card');
     if (folder) {
-      const folderId = folder.dataset.folderInstanceKey;
-      if (touch && state.selectedFolderCard === folderId && !state.selected.size) { enterFolderFromGrid(folderId); return; }
-      selectFolderCard(folderId);
+      const key = folder.dataset.folderInstanceKey;
+      if (touch && folderCardInstanceKey(state.selectedFolderCard) === key && !state.selected.size) { enterFolderFromGrid(key); return; }
+      selectFolderCard(key);
       return;
     }
     const card = event.target.closest('.item-card');
@@ -14846,7 +14865,7 @@ function bindPaneEvents(paneId) {
     if (folderCard) {
       event.preventDefault();
       const key = folderCard.dataset.folderInstanceKey;
-      if (state.selectedFolderCard !== key && !selectFolderCard(key)) return;
+      if (folderCardInstanceKey(state.selectedFolderCard) !== key && !selectFolderCard(key)) return;
       showContextMenu(event, folderCardMenuData(folderCard, paneId));
       return;
     }
@@ -16488,7 +16507,7 @@ function bindEvents() {
     // event.target is the most reliable source; activeElement is retained for
     // synthetic/app-menu events. inspectorEditing is a final safety net if a
     // browser or future render unexpectedly blurs the editor between keys.
-    if (document.querySelector('.web-copy-dialog[open], .feature-dialog[open]')) return;
+    if (document.querySelector('.web-copy-dialog[open], .feature-dialog[open], .shortcut-dialog[open]')) return;
     const editable = isEditableElement(event.target) || isEditableElement() || state.inspectorEditing;
     const previewOpen = !$('#previewModal').classList.contains('hidden');
     if (event.key === 'Escape' && touchDrag.active) {
@@ -17569,8 +17588,9 @@ function acceptFolderShortcuts(payload) {
           withActivePane(pane.id, () => {
             renderResultCount();
             renderGrid({ preserveScroll: true });
-            const movedSelection = moved.has(selectedShortcutId) && pane.selectedFolderCard
-              && !paneQuery(pane.id, `.folder-card[data-folder-instance-key="${CSS.escape(pane.selectedFolderCard)}"]`);
+            const selectedFolderKey = folderCardInstanceKey(pane.selectedFolderCard);
+            const movedSelection = moved.has(selectedShortcutId) && selectedFolderKey
+              && !paneQuery(pane.id, `.folder-card[data-folder-instance-key="${CSS.escape(selectedFolderKey)}"]`);
             if (movedSelection) pane.selectedFolderCard = null;
             if ((removedSelection || movedSelection) && !renderingBackgroundPane() && !pane.selected.size) renderInspector();
           });

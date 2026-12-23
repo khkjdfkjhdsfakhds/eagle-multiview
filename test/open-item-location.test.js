@@ -66,7 +66,8 @@ test('openItemLocation handles all view targets, clears search, and selects item
   // Deep items: locate on the host first, load only that far, and report
   // positions past the load cap instead of stalling the page.
   assert.ok(!fnBody.includes('pageLimit'), 'no blind page-by-page search');
-  assert.ok(fnBody.includes('window.eagleMV.locateItem({ query: paneItemQuery(pane), id })'), 'asks the host for the position');
+  assert.ok(fnBody.includes('const query = paneItemQuery(pane);'), 'locates using the owning pane query');
+  assert.ok(fnBody.includes('window.eagleMV.locateItem({ query, id })'), 'asks the host for the position');
   assert.ok(fnBody.includes('position >= SORT_FETCH_CAP'), 'positions past the cap are reported, not loaded');
   assert.ok(fnBody.includes('minimumCount: position === null ? SORT_FETCH_CAP : position + 1'), 'loads exactly up to the item');
   assert.ok(!fnBody.includes('pane.refreshToken === refreshToken'), 'a background refresh does not abandon the jump');

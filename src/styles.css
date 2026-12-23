@@ -3172,16 +3172,16 @@ body.web-client .content-pane .heading-path-row .breadcrumb button { max-width: 
 .web-copy-dialog { width: min(520px, calc(100vw - 32px)); max-height: 85vh; overflow: auto; color: var(--text); background: var(--dialog-bg); border: 1px solid var(--dialog-line); border-radius: 12px; padding: 18px; }
 .web-copy-dialog::backdrop { background: rgba(0, 0, 0, .5); }
 .shortcut-copy-buffer { position: fixed; inset: 0 auto auto 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; user-select: text; }
-.feature-dialog.folder-shortcut-paste-dialog { position: fixed; inset: auto; margin: 0; width: min(350px, calc(100vw - 16px)); padding: 14px; }
+.shortcut-dialog.folder-shortcut-paste-dialog { position: fixed; inset: auto; margin: 0; width: min(350px, calc(100vw - 16px)); padding: 14px; }
 .folder-shortcut-paste-dialog p { margin: 0 0 10px; }
 .folder-shortcut-paste-dialog input { margin-bottom: 10px; }
 .folder-shortcut-paste-dialog button { min-height: 36px; }
 :where(.touch-ui) .folder-shortcut-paste-dialog input:not([type=checkbox]) { height: 44px; font-size: 16px; }
 .web-copy-dialog p { margin: 0 0 12px; color: var(--text-soft); line-height: 1.5; }
 .web-copy-dialog textarea { display: block; width: 100%; box-sizing: border-box; resize: vertical; margin-bottom: 12px; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: var(--control-radius); background: var(--content); color: var(--text-soft); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; user-select: text; }
-.web-copy-dialog button, .feature-dialog button { min-height: 32px; padding: 0 14px; border: 1px solid var(--line-strong); border-radius: 9px; background: #2f3034; color: var(--text-soft); cursor: pointer; white-space: normal; }
+:is(.web-copy-dialog, .feature-dialog, .shortcut-dialog) button { min-height: 32px; padding: 0 14px; border: 1px solid var(--line-strong); border-radius: 9px; background: #2f3034; color: var(--text-soft); cursor: pointer; white-space: normal; }
 .web-copy-dialog button { min-height: 40px; margin-right: 8px; }
-.web-copy-dialog button:hover:not(:disabled), .feature-dialog button:hover:not(:disabled) { background: #36373b; color: var(--text); }
+:is(.web-copy-dialog, .feature-dialog, .shortcut-dialog) button:hover:not(:disabled) { background: #36373b; color: var(--text); }
 @media (max-width: 600px) {
   /* Phones fit ~2 justified columns at the desktop default and occasionally
      one, which turns a single card into half a screen. A smaller base size
@@ -3462,20 +3462,23 @@ html:where(.touch-ui) { -webkit-tap-highlight-color: transparent; }
 .web-access-qr { grid-column: 1 / -1; display: flex; justify-content: center; padding: 8px 0 4px; }
 .web-access-qr svg { width: 168px; height: 168px; border-radius: 8px; }
 .preview-modal.image-gesture { touch-action: none; }
-/* Isolated feature dialogs are scrollable and bounded on narrow displays. */
-.feature-dialog { color: var(--text-soft); background: var(--dialog-bg); border: 1px solid var(--dialog-line); border-radius: 12px; padding: 20px; width: min(580px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; box-sizing: border-box; box-shadow: 0 22px 70px rgba(0, 0, 0, .52); }
-.feature-dialog::backdrop { background: rgba(0, 0, 0, .5); }
-.feature-dialog h2 { margin: 0 0 16px; color: var(--text); font-size: 16px; font-weight: 650; }
-.feature-dialog p { overflow-wrap: anywhere; }
-.feature-dialog label { display: grid; gap: 8px; }
+/* Feature and shortcut dialogs are scrollable and bounded on narrow displays. */
+.feature-dialog, .shortcut-dialog { color: var(--text-soft); background: var(--dialog-bg); border: 1px solid var(--dialog-line); border-radius: 12px; padding: 20px; width: min(580px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; box-sizing: border-box; box-shadow: 0 22px 70px rgba(0, 0, 0, .52); }
+:is(.feature-dialog, .shortcut-dialog)::backdrop { background: rgba(0, 0, 0, .5); }
+:is(.feature-dialog, .shortcut-dialog) h2 { margin: 0 0 16px; color: var(--text); font-size: 16px; font-weight: 650; }
+:is(.feature-dialog, .shortcut-dialog) p { overflow-wrap: anywhere; }
+:is(.feature-dialog, .shortcut-dialog) label { display: grid; gap: 8px; }
 .feature-body { display: grid; gap: 12px; }
 .feature-body > p { margin: 0; }
-.feature-dialog select, .feature-dialog input:not([type=checkbox]) { width: 100%; min-width: 0; height: 34px; box-sizing: border-box; padding: 0 10px; background-color: var(--content); color: var(--text-soft); border: 1px solid var(--line-strong); border-radius: var(--control-radius); }
-.feature-dialog input:not([type=checkbox]):focus { border-color: rgba(0, 114, 239, .7); box-shadow: 0 0 0 2px rgba(0, 114, 239, .12); outline: none; }
+:is(.feature-dialog, .shortcut-dialog) select,
+:is(.feature-dialog, .shortcut-dialog) input:not([type=checkbox]) { width: 100%; min-width: 0; height: 34px; box-sizing: border-box; padding: 0 10px; background-color: var(--content); color: var(--text-soft); border: 1px solid var(--line-strong); border-radius: var(--control-radius); }
+:is(.feature-dialog, .shortcut-dialog) input:not([type=checkbox]):focus { border-color: rgba(0, 114, 239, .7); box-shadow: 0 0 0 2px rgba(0, 114, 239, .12); outline: none; }
 .feature-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }
-.feature-dialog button[data-feature-submit] { border-color: rgba(35, 140, 255, .42); background: var(--accent); color: white; }
-.feature-dialog button[data-feature-submit]:hover:not(:disabled) { background: var(--accent); color: white; filter: brightness(1.07); }
-.feature-dialog button:disabled { opacity: .5; cursor: default; }
+.feature-dialog button[data-feature-submit],
+.shortcut-dialog button[data-shortcut-submit] { border-color: rgba(35, 140, 255, .42); background: var(--accent); color: white; }
+.feature-dialog button[data-feature-submit]:hover:not(:disabled),
+.shortcut-dialog button[data-shortcut-submit]:hover:not(:disabled) { background: var(--accent); color: white; filter: brightness(1.07); }
+:is(.feature-dialog, .shortcut-dialog) button:disabled { opacity: .5; cursor: default; }
 .feature-status { color: #b8cde4; font-size: 13px; min-height: 18px; }
 .folder-shortcut-badge {
   display: block;
@@ -3571,10 +3574,10 @@ html:where(.touch-ui) { -webkit-tap-highlight-color: transparent; }
 .batch-rename-row[hidden] { display: none; }
 .batch-rename-label { color: var(--muted); font-size: 12px; }
 .batch-rename-segments { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--line-strong); border-radius: var(--control-radius); }
-.feature-dialog .batch-rename-segments button { flex: 1 1 0; min-width: 0; min-height: 26px; padding: 0 6px; border: 0; border-radius: 6px; background: transparent; }
-.feature-dialog .batch-rename-segments button.active { background: var(--accent); color: white; }
+:is(.feature-dialog, .shortcut-dialog) .batch-rename-segments button { flex: 1 1 0; min-width: 0; min-height: 26px; padding: 0 6px; border: 0; border-radius: 6px; background: transparent; }
+:is(.feature-dialog, .shortcut-dialog) .batch-rename-segments button.active { background: var(--accent); color: white; }
 .batch-rename-inserts { display: flex; flex-wrap: wrap; gap: 4px; }
-.feature-dialog .batch-rename-inserts button { min-height: 24px; padding: 0 8px; border-radius: 6px; font-size: 12px; }
+:is(.feature-dialog, .shortcut-dialog) .batch-rename-inserts button { min-height: 24px; padding: 0 8px; border-radius: 6px; font-size: 12px; }
 .batch-rename-preview { min-width: 0; max-height: 360px; overflow: auto; border: 1px solid var(--line); border-radius: var(--control-radius); font-size: 12px; }
 .batch-rename-preview-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; padding: 5px 10px; border-bottom: 1px solid rgba(255, 255, 255, .04); }
 .batch-rename-preview-row span { min-width: 0; overflow-wrap: anywhere; }
@@ -3586,8 +3589,8 @@ html:where(.touch-ui) { -webkit-tap-highlight-color: transparent; }
 .batch-rename-preview-row b { color: var(--accent-text); font-weight: 600; }
 .batch-rename-menu { position: absolute; z-index: 2; display: grid; min-width: 200px; max-height: 280px; overflow: auto; padding: 4px; border: 1px solid var(--dialog-line); border-radius: 8px; background: var(--panel); box-shadow: 0 12px 32px rgba(0, 0, 0, .45); }
 .batch-rename-menu.hidden { display: none; }
-.feature-dialog .batch-rename-menu button { display: flex; justify-content: space-between; gap: 12px; min-height: 26px; padding: 0 8px; border: 0; border-radius: 5px; background: transparent; text-align: left; }
-.feature-dialog .batch-rename-menu button:hover, .feature-dialog .batch-rename-menu button:focus { background: var(--accent); color: white; outline: none; }
+:is(.feature-dialog, .shortcut-dialog) .batch-rename-menu button { display: flex; justify-content: space-between; gap: 12px; min-height: 26px; padding: 0 8px; border: 0; border-radius: 5px; background: transparent; text-align: left; }
+:is(.feature-dialog, .shortcut-dialog) .batch-rename-menu button:is(:hover, :focus) { background: var(--accent); color: white; outline: none; }
 .batch-rename-menu kbd { color: inherit; opacity: .7; font-family: inherit; }
 .batch-rename-menu-label { padding: 6px 8px 2px; color: var(--muted); font-size: 11px; }
 @media (max-width: 620px) {
@@ -3748,4 +3751,4 @@ body.web-client .toolbar {
 .folder-row .folder-name b { font-weight: 600; color: var(--accent-text); }
 body.web-client .sidebar-footer { background: #16181d; padding-bottom: max(10px, env(safe-area-inset-bottom)); }
 /* 触控尺寸: dialog buttons at 44px (after the dialogs' own rules). */
-:where(.touch-ui) :is(.feature-dialog, .web-copy-dialog) button { min-height: 44px; padding: 0 18px; }
+:where(.touch-ui) :is(.feature-dialog, .shortcut-dialog, .web-copy-dialog) button { min-height: 44px; padding: 0 18px; }

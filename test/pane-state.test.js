@@ -82,19 +82,30 @@ test('entering a folder search result clears only the text search', () => {
 
 test('folder cards share the search-exiting navigation path', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer.js'), 'utf8');
+  const { folderInstanceKey } = require('../src/folder-shortcuts');
   const trail = [{ type: 'shortcut', id: 'sc_1' }, { type: 'folder', id: 'child' }];
-  const card = { dataset: { folderId: 'child', shortcutTrail: JSON.stringify(trail) } };
+  const cards = {
+    'folder:child': { dataset: { folderId: 'child' } },
+    'shortcut:sc_1/folder:child': { dataset: { folderId: 'child', shortcutTrail: JSON.stringify(trail) } }
+  };
   const calls = [];
   const context = vm.createContext({
     CSS: { escape: value => value },
-    paneRoot: () => ({ querySelector: selector => selector.includes('shortcut:sc_1/folder:child') ? card : null }),
+    folderInstanceKey,
+    paneRoot: () => ({ querySelector: selector => cards[selector.match(/data-folder-instance-key="([^"]+)"/)?.[1]] }),
     navigate: (view, options) => calls.push(structuredClone({ view, options }))
   });
-  for (const name of ['enterFolderFromGrid', 'enterFolderInstance', 'descriptorFromTarget']) {
+  for (const name of ['folderCardInstanceKey', 'enterFolderFromGrid', 'enterFolderInstance', 'descriptorFromTarget']) {
     vm.runInContext(source.match(new RegExp(`^function ${name}\\([\\s\\S]*?^}\\n`, 'm'))[0], context);
   }
+  context.enterFolderFromGrid('child');
+  context.enterFolderFromGrid('folder:child');
   context.enterFolderFromGrid('shortcut:sc_1/folder:child');
-  assert.deepEqual(calls, [{ view: { kind: 'folder', id: 'child', shortcutTrail: trail }, options: { exitSearch: true } }]);
+  assert.deepEqual(calls, [
+    { view: { kind: 'folder', id: 'child' }, options: { exitSearch: true } },
+    { view: { kind: 'folder', id: 'child' }, options: { exitSearch: true } },
+    { view: { kind: 'folder', id: 'child', shortcutTrail: trail }, options: { exitSearch: true } }
+  ]);
 });
 
 test('range selection falls back safely when the previous anchor disappeared', () => {
@@ -416,9 +427,9 @@ test('pin writes repaint their source pane instead of whichever pane is active l
   const handler = source.slice(start, end);
   assert.ok(handler.includes('paneId = state.activePaneId'));
   assert.ok(handler.includes('const pane = paneById(paneId);'));
-  assert.ok(handler.includes('const folderId = pane.currentView.id;'));
-  assert.ok(handler.includes('schedulePaneGridRender(paneId)'));
-  assert.ok(handler.includes('if (state.activePaneId === paneId) renderInspector();'));
+  assert.ok(handler.includes('const folderId = folderShortcutModel().writableFolderId(pane.currentView);'));
+  assert.ok(handler.includes('if (paneById(paneId)) schedulePaneGridRender(paneId);'));
+  assert.ok(handler.includes('if (state.activePaneId === paneId) queueChangedInspectorRender(false);'));
 });
 
 test('inactive pane scrolling updates that pane directly without activating it', () => {
@@ -487,11 +498,12 @@ test('blocking dialogs consume Escape before workspace shortcuts can run', () =>
 
 test('paste import stays disabled behind dialogs and preview', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer.js'), 'utf8');
-  const start = source.indexOf("document.addEventListener('paste'");
-  const end = source.indexOf('\n  });', start);
+  assert.ok(source.includes("document.addEventListener('paste', handleWorkspacePaste);"));
+  const start = source.indexOf('function handleWorkspacePaste(');
+  const end = source.indexOf('\n}', start);
+  assert.ok(start >= 0 && end > start);
   const handler = source.slice(start, end);
-  assert.ok(handler.includes('blockingSurfaceOpen()'));
-  assert.ok(handler.includes("!$('#previewModal').classList.contains('hidden')"));
+  assert.match(handler, /blockingSurfaceOpen\(\) \|\| document\.querySelector\('dialog\[open\]'\)\s*\|\| !\$\('#previewModal'\)\.classList\.contains\('hidden'\) \|\| !hasCapability\('importLocal'\)\) return;/);
 });
 
 test('item change events batch pane renders instead of repainting every pane immediately', () => {

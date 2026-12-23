@@ -33,12 +33,18 @@ test('back, forward, up, and breadcrumb navigation all restore the scroll positi
     "navigate(target.view, { record: false, skipDiscard: true, restoreScroll: true, query: state.query })"
   ), 'history navigation restores');
   assert.ok(renderer.includes('if (parent) navigate(parent, { restoreScroll: true });'), 'navigateUp restores');
-  assert.ok(renderer.includes(
+  const paneStart = renderer.indexOf('function bindPaneEvents(paneId)');
+  const paneEnd = renderer.indexOf('\n}', paneStart);
+  const paneBinding = renderer.slice(paneStart, paneEnd);
+  assert.ok(paneBinding.includes('const root = paneRoot(paneId);'));
+  const pathClick = paneBinding.match(/pathRow\?\.addEventListener\('click', event => \{[\s\S]*?^  \}\);/m)?.[0];
+  assert.ok(pathClick?.includes('if (!activatePane(paneId)) return;'), 'breadcrumb activates its owning pane');
+  assert.ok(pathClick.includes(
     'const crumb = breadcrumb._crumbs?.[Number(button.dataset.crumbIndex)];'
   ), 'breadcrumb restores');
-  assert.ok(renderer.includes(
-    "if (crumb) navigate(crumb.view, { restoreScroll: true });"
-  ), 'breadcrumb uses the owning pane');
+  assert.ok(pathClick.includes(
+    "if (crumb && button.getAttribute('aria-current') !== 'page') navigate(crumb.view, { restoreScroll: true });"
+  ), 'breadcrumb restores scroll when changing views');
 });
 
 test('refresh backfills to the remembered count before jumping back', () => {
