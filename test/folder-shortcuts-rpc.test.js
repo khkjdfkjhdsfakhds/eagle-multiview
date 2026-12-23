@@ -4,15 +4,16 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
+const { webcrypto } = require('node:crypto');
 const path = require('node:path');
 const vm = require('node:vm');
 const { FolderShortcutStore } = require('../lib/folder-shortcut-store');
 const { createWebServer } = require('../lib/web-server');
 const { loadMain } = require('../test-support/main-data-harness.cjs');
 
-async function fixture(t) {
+async function fixture(t, options) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'eaglemv-shortcut-rpc-'));
-  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  t.after(() => fs.rm(dir, { recursive: true, force: true, maxRetries: 3 }));
   const libraryPath = path.join(dir, 'A.library');
   const metadata = path.join(libraryPath, 'metadata.json');
   await fs.mkdir(libraryPath);
@@ -20,14 +21,16 @@ async function fixture(t) {
   let activePath = libraryPath;
   let changeDuringTreeRead = false;
   let incompletePage = false;
+  let onTreeRead;
   let folders = [{ id: 'parent', children: [{ id: 'nested' }, { id: 'other' }] }];
   const eagleCalls = [];
-  const main = loadMain(dir);
+  const main = loadMain(dir, options);
   main.client.request = async endpoint => {
     eagleCalls.push(endpoint);
     if (endpoint === '/api/v2/library/info') return { path: activePath };
     if (endpoint === '/api/v2/item/get') return { data: [] };
     assert.equal(endpoint, '/api/v2/folder/get?limit=1000');
+    onTreeRead?.();
     if (changeDuringTreeRead) activePath = path.join(dir, 'B.library');
     return { data: folders, ...(incompletePage && { hasMore: true }) };
   };
@@ -42,11 +45,93 @@ async function fixture(t) {
   return {
     main, dir, libraryPath, metadata, file, store, events, rpc, eagleCalls,
     setFolders: value => { folders = value; },
+    onTreeRead: callback => { onTreeRead = callback; },
     setIncompletePage: value => { incompletePage = value; },
     switchDuringTreeRead: () => { changeDuringTreeRead = true; },
-    resetActiveLibrary: () => { changeDuringTreeRead = false; activePath = libraryPath; }
+    resetActiveLibrary: () => { changeDuringTreeRead = false; activePath = libraryPath; },
+    switchLibrary: () => {
+      activePath = path.join(dir, 'B.library');
+      main.hub.publishLibrarySnapshot({ ...main.hub.library, path: activePath });
+      return activePath;
+    }
   };
 }
+
+test('clipboard registrations preserve order and never substitute another copy or library', async t => {
+  const { libraryPath, rpc, store, events, switchLibrary } = await fixture(t);
+  const marker = 'eaglemv-folder-shortcut:v1:one-copy';
+  const second = 'eaglemv-folder-shortcut:v1:another-copy';
+  const request = { libraryPath, marker };
+  await rpc('clipboard-set', { ...request, targetFolderIds: ['other', 'nested', 'other'] });
+  await rpc('clipboard-set', { libraryPath, marker: second, targetFolderIds: ['nested'] });
+  await assert.rejects(rpc('clipboard-set', { ...request, targetFolderIds: ['nested'] }), /标记/);
+  await assert.rejects(rpc('clipboard-set', { ...request, marker: `${marker}\n`, targetFolderIds: ['nested'] }), /标记/);
+  assert.deepEqual((await rpc('clipboard-get', request)).targetFolderIds, ['other', 'nested']);
+  assert.deepEqual(await store.get(libraryPath), { revision: 0, shortcuts: [] });
+  assert.equal(events.length, 0);
+
+  const paste = { libraryPath, revision: 0, parentId: null, clipboardMarker: marker };
+  await assert.rejects(rpc('create', { ...paste, targetFolderIds: ['nested'] }), /参数/);
+  await assert.rejects(rpc('create', { ...paste, parentId: 'parent' }), /直属子文件夹/);
+  const result = await rpc('create', paste);
+  assert.deepEqual(result.affected.map(record => record.targetFolderId), ['other', 'nested']);
+  assert.ok(result.affected.every(record => record.modifiedRevision === 1));
+  await assert.rejects(rpc('create', { ...paste, revision: 1 }), /已有同一快捷方式/);
+  assert.equal(events.length, 1);
+  const otherPath = switchLibrary();
+  assert.equal(await rpc('clipboard-get', { libraryPath: otherPath, marker }), null);
+  await assert.rejects(rpc('create', { ...paste, libraryPath: otherPath }), /请重新复制快捷方式/);
+});
+
+test('an evicted marker cannot paste the latest registered batch', async t => {
+  const { libraryPath, rpc } = await fixture(t);
+  const marker = index => `eaglemv-folder-shortcut:v1:test-${index}`;
+  for (let index = 0; index <= 128; index += 1) {
+    await rpc('clipboard-set', { libraryPath, marker: marker(index), targetFolderIds: ['nested'] });
+  }
+  assert.equal(await rpc('clipboard-get', { libraryPath, marker: marker(0) }), null);
+  await assert.rejects(rpc('create', { libraryPath, revision: 0, parentId: null,
+    clipboardMarker: marker(0) }), /请重新复制快捷方式/);
+  assert.equal((await rpc('create', { libraryPath, revision: 0, parentId: null,
+    clipboardMarker: marker(128) })).affected[0].targetFolderId, 'nested');
+});
+
+test('desktop clipboard copies plain text and verifies live contents again before creating', async t => {
+  let live = { text: 'old image', image: true };
+  const clipboard = {
+    writeText: text => { live = { text }; },
+    readText: () => live.text,
+    readImage: () => ({ isEmpty: () => !live.image }),
+    availableFormats: () => ['text/plain', ...(live.formats || [])],
+    read: type => type === 'public.file-url' ? live.fileURL || '' : ''
+  };
+  const { libraryPath, rpc, store, metadata, onTreeRead, events, main } = await fixture(t, { clipboard });
+  const { marker } = await rpc('clipboard-copy', { libraryPath, targetFolderIds: ['other', 'nested'] });
+  assert.match(marker, /^eaglemv-folder-shortcut:v1:[\w-]+$/);
+  assert.deepEqual(live, { text: marker });
+  assert.equal(await rpc('clipboard-read'), marker);
+  await assert.rejects(main.invokeWebRPC('folder-shortcuts:clipboard-read', [], { id: -5 }), /仅桌面版/);
+  const request = { libraryPath, revision: 0, parentId: null, clipboardMarker: marker };
+  for (const override of [{ text: marker, fileURL: new URL(`file://${metadata}`).href }, { text: marker, image: true },
+    { text: marker, formats: ['text/html'] }, { text: 'https://example.com' }, { text: `ordinary ${marker}` }]) {
+    live = override;
+    assert.equal(await rpc('clipboard-read'), null);
+    assert.equal((await rpc('clipboard-paste', request)).clipboardChanged, true);
+  }
+  live = { text: marker };
+  onTreeRead(() => { live = { text: 'newer clipboard' }; });
+  assert.equal((await rpc('clipboard-paste', request)).clipboardChanged, true);
+  assert.equal((await store.get(libraryPath)).revision, 0);
+  assert.equal(events.length, 0);
+  onTreeRead(null);
+  live = { text: marker };
+  const pasted = await rpc('clipboard-paste', request);
+  assert.deepEqual(pasted.affected.map(record => record.targetFolderId), ['other', 'nested']);
+  const undone = await rpc('remove', { libraryPath, expectedRecords: pasted.affected });
+  assert.deepEqual(undone.shortcuts, []);
+  assert.equal(events.length, 2);
+  assert.equal(await fs.readFile(metadata, 'utf8'), '{"fixture":true}');
+});
 
 test('main IPC rejects stale trees and switched libraries while preserving Eagle files', async t => {
   const { libraryPath, metadata, file, store, events, rpc, eagleCalls, setFolders,
@@ -117,34 +202,43 @@ test('cleanup previews only missing endpoints and commits the exact freshly conf
   assert.ok(eagleCalls.every(endpoint => ['/api/v2/library/info', '/api/v2/folder/get?limit=1000', '/api/v2/item/get'].includes(endpoint)));
 });
 
-test('web shim cleanup shares the main RPC and reaches other windows without a listening port', async t => {
-  const { main, libraryPath, events, rpc, setFolders } = await fixture(t);
+async function webClient(main, clipboard) {
   let socket;
   class LocalSocket {
     static CONNECTING = 0;
     static OPEN = 1;
     constructor() { this.readyState = LocalSocket.OPEN; socket = this; }
   }
-  const window = { addEventListener() {} };
+  const window = { addEventListener() {}, EagleMVFolderShortcuts: require('../src/folder-shortcuts') };
   vm.runInNewContext(await fs.readFile(path.join(__dirname, '../src/web-shim.js'), 'utf8'), {
-    window, location: new URL('http://fixture.invalid'), WebSocket: LocalSocket, document: {},
+    window, location: new URL('http://fixture.invalid'), WebSocket: LocalSocket, document: {}, crypto: webcrypto,
+    navigator: { clipboard },
     setTimeout: () => 0, clearTimeout() {}, console,
     fetch: async (url, options) => {
       assert.equal(url, '/rpc');
       const { method, args } = JSON.parse(options.body);
       const id = Number(options.headers['x-eaglemv-client']);
-      const result = await main.rpcRegistry.get(method)({ sender: { id } }, ...args);
-      return { json: async () => ({ ok: true, result: structuredClone(result) }) };
+      try {
+        const result = await main.invokeWebRPC(method, args, { id });
+        return { json: async () => ({ ok: true, result: structuredClone(result) }) };
+      } catch (error) {
+        return { json: async () => ({ ok: false, message: error.message }) };
+      }
     }
   });
   const sendEvent = (channel, payload) => socket.onmessage({ data: JSON.stringify({ channel, payload }) });
   main.setWebServer({ broadcast: sendEvent });
   sendEvent('web:hello', { clientId: -5 });
+  return window.eagleMV;
+}
+
+test('web shim cleanup shares the main RPC and reaches other windows without a listening port', async t => {
+  const { main, libraryPath, events, rpc, setFolders } = await fixture(t);
+  const web = await webClient(main);
   const created = await rpc('create', { libraryPath, revision: 0, parentId: null, targetFolderIds: ['nested'] });
   const folders = [{ id: 'parent', children: [{ id: 'other' }] }];
   setFolders(folders);
   main.hub.publishLibrarySnapshot({ ...main.hub.library, folders });
-  const web = window.eagleMV;
   const notices = [];
   const unsubscribe = web.onFolderShortcutsChanged(payload => notices.push(payload));
   const request = { libraryPath, revision: 1 };
@@ -157,6 +251,37 @@ test('web shim cleanup shares the main RPC and reaches other windows without a l
   assert.equal(notices[0].origin, -5);
   assert.equal((await web.getFolderShortcuts({ libraryPath })).revision, 2);
   unsubscribe();
+});
+
+test('web and desktop can exchange actual markers and observe a whole batch paste and undo', async t => {
+  let text;
+  const { main, libraryPath, rpc, events } = await fixture(t, { clipboard: {
+    readText: () => text,
+    readImage: () => ({ isEmpty: () => true }),
+    availableFormats: () => ['text/plain'],
+    writeText: marker => { text = marker; }
+  } });
+  const web = await webClient(main, {
+    writeText: async marker => { text = marker; },
+    read: async () => [{ types: ['text/plain'], getType: async () => new Blob([text]) }]
+  });
+  const notices = [];
+  web.onFolderShortcutsChanged(notice => notices.push(notice));
+  const sources = { libraryPath, targetFolderIds: ['other', 'nested'] };
+  const webCopy = await web.copyFolderShortcutClipboard(sources);
+  assert.equal(webCopy.written, true);
+  assert.equal(await rpc('clipboard-read'), webCopy.marker);
+  const desktopPaste = await rpc('clipboard-paste', { libraryPath, revision: 0, parentId: null, clipboardMarker: text });
+  assert.deepEqual(desktopPaste.affected.map(record => record.targetFolderId), ['other', 'nested']);
+  const undone = await web.removeFolderShortcuts({ libraryPath, expectedRecords: desktopPaste.affected });
+  assert.deepEqual(undone.shortcuts, []);
+  const desktopCopy = await rpc('clipboard-copy', sources);
+  const clipboardMarker = await web.readFolderShortcutClipboard();
+  assert.equal(clipboardMarker, desktopCopy.marker);
+  const webPaste = await web.pasteFolderShortcutClipboard({ libraryPath, revision: undone.revision, parentId: null, clipboardMarker });
+  assert.deepEqual(webPaste.affected.map(record => record.targetFolderId), ['other', 'nested']);
+  assert.deepEqual(structuredClone(notices), events.map(event => event.data));
+  assert.deepEqual(notices.map(notice => notice.origin), [42, -5, -5]);
 });
 
 test('authenticated LAN web shim and desktop share the same shortcuts and revisions', { timeout: 8000 }, async t => {

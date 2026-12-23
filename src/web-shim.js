@@ -242,18 +242,19 @@
   const unsupported = message => ({ ok: false, message });
   let dragToken = 0;
 
-  function manualCopy(text) {
+  function manualCopy(text, folderShortcut = false) {
     return new Promise((resolve, reject) => {
       const previousFocus = document.activeElement;
       const dialog = document.createElement('dialog');
       dialog.className = 'web-copy-dialog';
-      dialog.setAttribute('aria-label', '手动复制文本');
+      if (folderShortcut) dialog.dataset.folderShortcutCopy = '';
+      dialog.setAttribute('aria-label', folderShortcut ? '手动复制文件夹快捷方式' : '手动复制文本');
       const explanation = document.createElement('p');
       explanation.textContent = '浏览器未允许自动复制。请长按或使用系统复制命令复制下方已选中的文本。';
       const field = document.createElement('textarea');
       field.value = text;
       field.readOnly = true;
-      field.rows = 8;
+      field.rows = folderShortcut ? 3 : 8;
       field.setAttribute('aria-label', '待复制文本');
       const done = document.createElement('button');
       done.textContent = '已手动复制';
@@ -291,6 +292,67 @@
       field.focus();
       field.select();
     });
+  }
+
+  function copyWithTemporarySelection(text) {
+    const previousFocus = document.activeElement;
+    const fieldSelection = typeof previousFocus?.selectionStart === 'number'
+      ? [previousFocus.selectionStart, previousFocus.selectionEnd, previousFocus.selectionDirection] : null;
+    const selection = window.getSelection?.();
+    const ranges = selection ? Array.from({ length: selection.rangeCount }, (_, index) =>
+      selection.getRangeAt(index).cloneRange()) : [];
+    const field = document.createElement('textarea');
+    field.value = text;
+    field.readOnly = true;
+    field.tabIndex = -1;
+    field.className = 'shortcut-copy-buffer';
+    document.body.appendChild(field);
+    try {
+      field.focus({ preventScroll: true });
+      field.select();
+      return document.execCommand('copy');
+    } catch {
+      return false;
+    } finally {
+      field.remove();
+      previousFocus?.focus?.({ preventScroll: true });
+      if (selection) {
+        selection.removeAllRanges();
+        for (const range of ranges) selection.addRange(range);
+      }
+      if (fieldSelection) previousFocus.setSelectionRange(...fieldSelection);
+    }
+  }
+
+  async function writeFolderShortcutMarker(marker) {
+    if (typeof navigator.clipboard?.writeText === 'function') {
+      try { await navigator.clipboard.writeText(marker); return true; } catch {}
+    }
+    return copyWithTemporarySelection(marker);
+  }
+
+  async function copyFolderShortcutClipboard(data) {
+    const { clipboardMarkerPrefix } = window.EagleMVFolderShortcuts;
+    const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+    const marker = clipboardMarkerPrefix + Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+    // HTTP copy needs the current gesture, so write while the registration
+    // is in flight. An unregistered marker can never create a shortcut.
+    const [, written] = await Promise.all([
+      invoke('folder-shortcuts:clipboard-set', [{ ...data, marker }]), writeFolderShortcutMarker(marker)
+    ]);
+    return { marker, written };
+  }
+
+  async function readFolderShortcutClipboard() {
+    if (typeof navigator.clipboard?.read !== 'function') return undefined;
+    try {
+      const items = await navigator.clipboard.read();
+      if (items.length !== 1 || items[0].types.length !== 1 || items[0].types[0] !== 'text/plain') return null;
+      const marker = await (await items[0].getType('text/plain')).text();
+      return window.EagleMVFolderShortcuts.isClipboardMarker(marker) ? marker : null;
+    } catch {
+      return undefined;
+    }
   }
 
   // --- uploads --------------------------------------------------------------
@@ -655,8 +717,9 @@
     shareFiles: async () => unsupported('网页版不支持系统分享'),
     duplicateFiles: data => invoke('items:duplicate', [data]),
     copyFiles: async () => ({ count: 0, missing: 0, message: '网页版不支持复制文件到剪贴板' }),
-    copyText: async text => {
+    copyText: async (text, { manualFolderShortcut = false } = {}) => {
       const value = String(text ?? '');
+      if (manualFolderShortcut) return manualCopy(value, true);
       if (typeof navigator.clipboard?.writeText === 'function') {
         try { await navigator.clipboard.writeText(value); return true; } catch {}
       }
@@ -698,6 +761,11 @@
     getFolderShortcuts: data => invoke('folder-shortcuts:get', [data]),
     createFolderShortcuts: data => invoke('folder-shortcuts:create', [data]),
     removeFolderShortcuts: data => invoke('folder-shortcuts:remove', [data]),
+    setFolderShortcutClipboard: data => invoke('folder-shortcuts:clipboard-set', [data]),
+    getFolderShortcutClipboard: data => invoke('folder-shortcuts:clipboard-get', [data]),
+    copyFolderShortcutClipboard: data => copyFolderShortcutClipboard(data),
+    readFolderShortcutClipboard: () => readFolderShortcutClipboard(),
+    pasteFolderShortcutClipboard: data => invoke('folder-shortcuts:create', [data]),
     cleanupBrokenFolderShortcuts: data => invoke('folder-shortcuts:cleanup-broken', [data]),
     onFolderShortcutsChanged: callback => on('folder-shortcuts:changed', callback),
     getManualOrders: data => invoke('manual-order:get', [data]),

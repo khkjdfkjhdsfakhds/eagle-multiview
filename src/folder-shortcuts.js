@@ -10,6 +10,21 @@
   const safeRevision = value => Number.isSafeInteger(value) && value >= 0;
   const folderInstanceKey = (id, prefix) => prefix ? `${prefix}/folder:${id}` : `folder:${id}`;
   const shortcutInstanceKey = (id, prefix) => prefix ? `${prefix}/shortcut:${id}` : `shortcut:${id}`;
+  const clipboardMarkerPrefix = 'eaglemv-folder-shortcut:v1:';
+
+  function isClipboardMarker(value) {
+    if (typeof value !== 'string' || !value.startsWith(clipboardMarkerPrefix)) return false;
+    const token = value.slice(clipboardMarkerPrefix.length);
+    return token.length > 0 && token.length <= 128 && !/[^A-Za-z0-9_-]/.test(token);
+  }
+
+  function markerFromPaste(event) {
+    const data = event.clipboardData;
+    if (!event.isTrusted || !data || data.files.length || data.types.length !== 1
+      || data.types[0] !== 'text/plain') return null;
+    const text = data.getData('text/plain');
+    return isClipboardMarker(text) ? text : null;
+  }
 
   function normalizeTrail(trail) {
     if (!Array.isArray(trail) || !trail.some(segment => segment?.type === 'shortcut')) return null;
@@ -213,5 +228,6 @@
   }
 
   return { safeId, safeEndpoint, safeRevision, acceptsSnapshot, validRecord, buildModel,
-    folderInstanceKey, shortcutInstanceKey, normalizeTrail, trailKey };
+    folderInstanceKey, shortcutInstanceKey, normalizeTrail, trailKey,
+    clipboardMarkerPrefix, isClipboardMarker, markerFromPaste };
 });

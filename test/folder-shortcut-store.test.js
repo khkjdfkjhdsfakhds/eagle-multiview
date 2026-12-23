@@ -50,6 +50,33 @@ test('keeps memory and revision intact after a failed write and permits retry', 
   assert.equal((await store.get(libraryPath)).revision, 1);
 });
 
+test('conditional removal ignores unrelated revisions and conflicts atomically on changed records', async t => {
+  const { store, libraryPath } = await fixture(t);
+  const input = { libraryPath, revision: 0, parentId: null, targetFolderIds: ['a', 'b'] };
+  const { affected } = await store.create(input);
+  const expectedRecords = affected.map(({ id, modifiedRevision }) => ({ id, modifiedRevision }));
+  const unrelated = await store.create({ ...input, revision: 1, targetFolderIds: ['c'] });
+  const stale = expectedRecords.map(record => ({ ...record }));
+  stale[1].modifiedRevision += 1;
+  assert.equal((await store.remove({ libraryPath, expectedRecords: stale })).conflict, true);
+  assert.deepEqual((await store.get(libraryPath)).shortcuts, unrelated.shortcuts);
+  const removed = await store.remove({ libraryPath, expectedRecords });
+  assert.deepEqual(removed.affected, affected);
+  const recreated = await store.create({ ...input, revision: removed.revision });
+  assert.equal((await store.remove({ libraryPath, expectedRecords })).conflict, true);
+  assert.deepEqual((await store.get(libraryPath)).shortcuts, recreated.shortcuts);
+  const [first, second] = recreated.affected;
+  const wrongParent = await store.remove({ libraryPath, expectedRecords: [first, { ...second, parentId: 'changed' }] });
+  assert.equal(wrongParent.conflict, true);
+  const [ordinary, undo] = await Promise.all([
+    store.remove({ libraryPath, revision: recreated.revision, shortcutIds: [second.id] }),
+    store.remove({ libraryPath, expectedRecords: recreated.affected })
+  ]);
+  assert.equal(undo.conflict, true);
+  assert.equal(ordinary.shortcuts.find(record => record.id === first.id)?.targetFolderId, 'a');
+  assert.deepEqual(undo.shortcuts, ordinary.shortcuts);
+});
+
 test('aborted cleanup keeps the confirmed records and queued calls see the correct revision', async t => {
   const { file, store, libraryPath } = await fixture(t);
   const created = await store.create({ libraryPath, revision: 0, parentId: null, targetFolderIds: ['a', 'b'] });

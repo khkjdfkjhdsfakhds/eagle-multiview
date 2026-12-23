@@ -3166,6 +3166,12 @@ body.web-client .content-pane .heading-path-row .breadcrumb button { max-width: 
 }
 .web-copy-dialog { width: min(520px, calc(100vw - 32px)); max-height: 85vh; overflow: auto; color: var(--text); background: var(--dialog-bg); border: 1px solid var(--dialog-line); border-radius: 12px; padding: 18px; }
 .web-copy-dialog::backdrop { background: rgba(0, 0, 0, .5); }
+.shortcut-copy-buffer { position: fixed; inset: 0 auto auto 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; user-select: text; }
+.feature-dialog.folder-shortcut-paste-dialog { position: fixed; inset: auto; margin: 0; width: min(350px, calc(100vw - 16px)); padding: 14px; }
+.folder-shortcut-paste-dialog p { margin: 0 0 10px; }
+.folder-shortcut-paste-dialog input { margin-bottom: 10px; }
+.folder-shortcut-paste-dialog button { min-height: 36px; }
+:where(.touch-ui) .folder-shortcut-paste-dialog input:not([type=checkbox]) { height: 44px; font-size: 16px; }
 .web-copy-dialog p { margin: 0 0 12px; color: var(--text-soft); line-height: 1.5; }
 .web-copy-dialog textarea { display: block; width: 100%; box-sizing: border-box; resize: vertical; margin-bottom: 12px; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: var(--control-radius); background: var(--content); color: var(--text-soft); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; user-select: text; }
 .web-copy-dialog button, .feature-dialog button { min-height: 32px; padding: 0 14px; border: 1px solid var(--line-strong); border-radius: 9px; background: #2f3034; color: var(--text-soft); cursor: pointer; white-space: normal; }

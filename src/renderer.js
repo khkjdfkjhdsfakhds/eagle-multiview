@@ -89,7 +89,7 @@ const {
   createSessionState,
   calculateSplitRatios
 } = window.EagleMVPanestate;
-const { folderInstanceKey, trailKey } = window.EagleMVFolderShortcuts;
+const { folderInstanceKey, trailKey, isClipboardMarker, markerFromPaste } = window.EagleMVFolderShortcuts;
 const { buildSmartFolderConditions } = window.EagleMVSmartFolder;
 const { windowStateForView } = window.EagleMVWindowTarget;
 const { createWindowActions } = window.EagleMVWindowActions;
@@ -325,6 +325,10 @@ const state = {
   folderSelectionAnchor: null,
   shortcutSessionSaveTimer: null,
   folderShortcutPicker: null,
+  folderShortcutCopy: null,
+  folderShortcutPaste: null,
+  folderShortcutPasteRead: null,
+  shortcutCompositionTarget: null,
   expandedFolders: new Set(),
   availableTags: [],
   tagGroups: [],
@@ -1621,12 +1625,15 @@ async function refreshAllPanes(options = {}) {
 const UNDO_GRACE_MS = 5000;
 let undoSlot = null;
 
-function toast(message, duration = 2400, { undo = null } = {}) {
+function toast(message, duration = 2400, { undo = null, undoScope = null, preserveUndo = false } = {}) {
   const element = $('#toast');
   element.textContent = message;
-  undoSlot = undo ? { restore: undo, expiresAt: Date.now() + duration + UNDO_GRACE_MS } : null;
-  element.classList.toggle('has-undo', Boolean(undo));
-  if (undo) {
+  if (!preserveUndo || undo) {
+    undoSlot = undo ? { restore: undo, scope: undoScope, expiresAt: Date.now() + duration + UNDO_GRACE_MS } : null;
+  }
+  const canUndo = undoSlot && Date.now() <= undoSlot.expiresAt;
+  element.classList.toggle('has-undo', Boolean(canUndo));
+  if (canUndo) {
     const slot = undoSlot;
     const link = document.createElement('button');
     link.type = 'button';
@@ -1634,6 +1641,7 @@ function toast(message, duration = 2400, { undo = null } = {}) {
     link.textContent = '撤销';
     link.addEventListener('click', () => runUndo(slot));
     element.append(link);
+    if (preserveUndo) setTimeout(() => link.remove(), Math.max(0, slot.expiresAt - Date.now()));
   }
   element.classList.remove('hidden');
   clearTimeout(state.toastTimer);
@@ -1642,10 +1650,14 @@ function toast(message, duration = 2400, { undo = null } = {}) {
 
 function runUndo(slot = undoSlot) {
   if (!slot || slot !== undoSlot || Date.now() > slot.expiresAt) return false;
+  if (slot.scope && (!folderShortcutScopeCurrent(slot.scope) || isEditableElement() || state.inspectorEditing
+    || state.shortcutCompositionTarget || blockingSurfaceOpen() || document.querySelector('dialog[open]')
+    || !$('#previewModal').classList.contains('hidden'))) return false;
   undoSlot = null;
   clearTimeout(state.toastTimer);
   $('#toast').classList.add('hidden');
-  Promise.resolve().then(() => slot.restore()).catch(error => toast(`撤销失败：${error.message}`, 4000));
+  Promise.resolve().then(() => slot.restore()).catch(error =>
+    toast(`撤销失败：${error.message}`, 4000, { preserveUndo: Boolean(slot.scope) }));
   return true;
 }
 
@@ -11061,7 +11073,8 @@ function contextMenuMarkup(data) {
     ].join('');
   }
   if (data.kind === 'sidebar-folders') return data.hasShortcuts
-    ? '<div class="context-menu-note">请分别选择真实文件夹或快捷方式</div>' : multipleFoldersMenuMarkup(data.folderIds);
+    ? folderShortcutClipboardMenuRows(data.targetFolderId) + '<div class="context-menu-note">请分别选择真实文件夹或快捷方式</div>'
+    : folderShortcutClipboardMenuRows(data.targetFolderId) + multipleFoldersMenuMarkup(data.folderIds);
   if (data.kind === 'folder-shortcut') {
     const record = shortcutRecord(data.shortcutId);
     return [
@@ -11324,11 +11337,22 @@ function folderShortcutMenuRows(folderId, { workspace = false } = {}) {
       action: 'create-folder-shortcut', payload: { folderId } })] : []),
     contextMenuRow({ icon: 'folder', label: '添加现有文件夹（快捷方式）…',
       action: 'add-folder-shortcut', payload: { folderId } }),
+    folderShortcutClipboardMenuRows(folderId, { copy: !workspace }),
     ...(workspace && folderId === null && state.connected && state.folderShortcuts.snapshot
       && window.eagleMV.cleanupBrokenFolderShortcuts && folderShortcutModel().cleanableIds.length
       ? [contextMenuRow({ icon: 'trashMenu', label: '清理失效快捷方式…', action: 'cleanup-folder-shortcuts' })]
       : [])
   ];
+}
+
+function folderShortcutClipboardMenuRows(parentId, { copy = true } = {}) {
+  if (!window.eagleMV.copyFolderShortcutClipboard) return '';
+  return [
+    copy ? contextMenuRow({ icon: 'copy', label: '复制文件夹快捷方式',
+      action: 'copy-folder-shortcut', payload: { folderId: parentId }, disabled: !state.connected }) : '',
+    contextMenuRow({ icon: 'folder', label: '粘贴快捷方式',
+      action: 'paste-folder-shortcut', payload: { parentId }, disabled: !state.connected })
+  ].join('');
 }
 
 function folderCardMenuData(card, paneId) {
@@ -11507,6 +11531,260 @@ async function removeFolderShortcuts(shortcutId) {
   }
 }
 
+function folderShortcutScopeCurrent(scope) {
+  return Boolean(scope?.libraryPath && scope === state.folderShortcuts && state.library?.path === scope.libraryPath);
+}
+
+function selectedSidebarShortcutSources() {
+  return state.currentView.selectedFolderInstances || viewFolderSelection()?.map(id => folderInstanceKey(id)) || [];
+}
+
+function copySelectedFolderShortcut(event) {
+  if (!window.eagleMV.copyFolderShortcutClipboard) return;
+  const focus = document.activeElement;
+  const row = focus?.closest?.('#folderTree [data-folder-instance-key]');
+  const selected = selectedSidebarShortcutSources();
+  let keys;
+  if (row) {
+    const key = row.dataset.folderInstanceKey;
+    keys = selected.includes(key) ? selected : [key];
+  } else if (focus === document.body || focus?.matches('#gridScroller, .folder-card, #folderTree')) {
+    if (state.selectedFolderCard) keys = [state.selectedFolderCard];
+    else if (selected.length) keys = selected;
+    else if (state.folderSelectionAnchor && state.folderSelectionAnchor === folderViewInstanceKey(state.currentView)) {
+      keys = [state.folderSelectionAnchor];
+    }
+  }
+  if (!keys?.length) return;
+  event?.preventDefault();
+  if (!event?.repeat) copyFolderShortcutSources(keys, state.folderShortcuts);
+}
+
+async function copyFolderShortcutSources(keys, scope) {
+  if (!folderShortcutScopeCurrent(scope) || !state.connected) return;
+  const model = folderShortcutModel();
+  const ids = new Set();
+  for (const key of keys) {
+    const view = model.viewForInstanceKey(key);
+    if (!view) {
+      const status = model.status.get(shortcutIdForCard(key));
+      return toast(status?.reason || (model.canonical.get(realFolderIdForCard(key))?.locked
+        ? '受密码保护' : '原文件夹已失效'), 4000, { preserveUndo: true });
+    }
+    ids.add(view.id);
+  }
+  const copy = {};
+  state.folderShortcutCopy = copy;
+  const current = () => folderShortcutScopeCurrent(scope) && state.folderShortcutCopy === copy;
+  try {
+    const { marker, written } = await window.eagleMV.copyFolderShortcutClipboard({
+      libraryPath: scope.libraryPath, targetFolderIds: [...ids]
+    });
+    if (!current()) return;
+    if (written) toast(`已复制 ${ids.size} 个文件夹快捷方式`);
+    else if (window.eagleMV.platform === 'web' && !blockingSurfaceOpen() && !document.querySelector('dialog[open]')) {
+      await window.eagleMV.copyText(marker, { manualFolderShortcut: true });
+    }
+  } catch (error) {
+    if (current() && error.code !== 'COPY_CANCELED') toast(`复制快捷方式失败：${error.message}`, 4000, { preserveUndo: true });
+  } finally {
+    if (state.folderShortcutCopy === copy) state.folderShortcutCopy = null;
+  }
+}
+
+function shortcutPasteParent(view) {
+  if (view.kind === 'root') return null;
+  if (view.kind === 'folder' && !viewFolderSelection(view)) return view.id;
+  return undefined;
+}
+
+async function undoFolderShortcutPaste(scope, expectedRecords) {
+  if (!folderShortcutScopeCurrent(scope)) return;
+  const result = await window.eagleMV.removeFolderShortcuts({ libraryPath: scope.libraryPath, expectedRecords });
+  if (!folderShortcutScopeCurrent(scope)) return;
+  acceptFolderShortcuts(result);
+  if (result.conflict) throw new Error('这批快捷方式已被移动或移除，无法整批撤销');
+  toast('已撤销粘贴快捷方式', 2400, { preserveUndo: true });
+}
+
+async function pasteFolderShortcut(clipboardMarker, parentId, scope) {
+  if (!folderShortcutScopeCurrent(scope) || !state.connected) return true;
+  if (!scope.snapshot) await readFolderShortcuts(scope);
+  if (!folderShortcutScopeCurrent(scope)) return true;
+  if (!scope.snapshot) {
+    toast('快捷方式尚未加载，请重试', 4000, { preserveUndo: true });
+    return true;
+  }
+  try {
+    const result = await window.eagleMV.pasteFolderShortcutClipboard({
+      libraryPath: scope.libraryPath, revision: scope.snapshot.revision, parentId, clipboardMarker
+    });
+    if (!folderShortcutScopeCurrent(scope)) return true;
+    if (result.clipboardChanged) return false;
+    acceptFolderShortcuts(result);
+    if (result.conflict) {
+      toast('快捷方式已在其他窗口更新，请重新粘贴', 4000, { preserveUndo: true });
+      return true;
+    }
+    const expectedRecords = result.affected.map(({ id, parentId, modifiedRevision }) => ({ id, parentId, modifiedRevision }));
+    toast(`已粘贴 ${expectedRecords.length} 个文件夹快捷方式`, 4000, {
+      undoScope: scope, undo: () => undoFolderShortcutPaste(scope, expectedRecords)
+    });
+  } catch (error) {
+    if (folderShortcutScopeCurrent(scope)) {
+      const message = error.message.includes('请重新复制快捷方式')
+        ? '请重新复制快捷方式' : `粘贴快捷方式失败：${error.message}`;
+      toast(message, 4000, { preserveUndo: true });
+    }
+  }
+  return true;
+}
+
+async function pasteFolderShortcutFromMenu(parentId, data) {
+  const scope = data.folderShortcutScope;
+  if (!folderShortcutScopeCurrent(scope) || !state.connected || parentId === undefined) return;
+  const attempt = {};
+  state.folderShortcutPasteRead = attempt;
+  let marker;
+  try {
+    marker = await window.eagleMV.readFolderShortcutClipboard();
+  } catch (error) {
+    if (state.folderShortcutPasteRead === attempt && folderShortcutScopeCurrent(scope)) {
+      state.folderShortcutPasteRead = null;
+      toast(`读取剪贴板失败：${error.message}`, 4000, { preserveUndo: true });
+    }
+    return;
+  }
+  if (state.folderShortcutPasteRead !== attempt || !folderShortcutScopeCurrent(scope)) return;
+  state.folderShortcutPasteRead = null;
+  if (blockingSurfaceOpen() || document.querySelector('dialog[open]') || !$('#previewModal').classList.contains('hidden')) return;
+  const importTarget = { folderId: parentId, libraryPath: scope.libraryPath, paneId: data.paneId };
+  if (window.eagleMV.platform !== 'web') {
+    if ((!marker || !await pasteFolderShortcut(marker, parentId, scope)) && folderShortcutScopeCurrent(scope)) {
+      return importFiles(null, 'clipboard', importTarget);
+    }
+  } else if (marker === undefined) {
+    openFolderShortcutPasteTarget(parentId, scope, data, importTarget);
+  } else if (marker) {
+    return pasteFolderShortcut(marker, parentId, scope);
+  } else {
+    toast('剪贴板中没有文件夹快捷方式', 4000, { preserveUndo: true });
+  }
+}
+
+function closeFolderShortcutPasteTarget() {
+  state.folderShortcutPaste?.close();
+}
+
+function openFolderShortcutPasteTarget(parentId, scope, data, importTarget) {
+  closeFolderShortcutPasteTarget();
+  const dialog = document.createElement('dialog');
+  dialog.className = 'feature-dialog folder-shortcut-paste-dialog';
+  dialog.setAttribute('aria-label', '粘贴快捷方式');
+  const hint = document.createElement('p');
+  hint.textContent = '请使用系统粘贴快捷键，或长按下方输入框选择“粘贴”。';
+  const field = document.createElement('input');
+  field.type = 'text';
+  field.inputMode = 'none';
+  field.autocomplete = 'off';
+  field.spellcheck = false;
+  field.placeholder = '在这里粘贴';
+  field.setAttribute('aria-label', '在这里粘贴快捷方式');
+  const message = document.createElement('p');
+  message.setAttribute('aria-live', 'polite');
+  message.hidden = true;
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.textContent = '取消';
+  const position = () => {
+    const viewport = window.visualViewport;
+    const { left, top } = window.EagleMVContextMenuPosition.menuPosition({
+      x: data.x - (viewport?.offsetLeft || 0), y: data.y - (viewport?.offsetTop || 0)
+    }, dialog.getBoundingClientRect(), { width: viewport?.width || window.innerWidth, height: viewport?.height || window.innerHeight });
+    dialog.style.left = `${left + (viewport?.offsetLeft || 0)}px`;
+    dialog.style.top = `${top + (viewport?.offsetTop || 0)}px`;
+  };
+  const close = () => {
+    state.folderShortcutPaste = null;
+    window.visualViewport?.removeEventListener('resize', position);
+    window.visualViewport?.removeEventListener('scroll', position);
+    window.removeEventListener('resize', position);
+    dialog.close();
+    dialog.remove();
+    (data.focusOrigin?.isConnected ? data.focusOrigin : paneQuery(data.paneId, '#gridScroller'))?.focus({ preventScroll: true });
+  };
+  state.folderShortcutPaste = { close };
+  cancel.addEventListener('click', close);
+  dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
+  dialog.addEventListener('click', event => {
+    if (event.target === dialog) {
+      const box = dialog.getBoundingClientRect();
+      if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) close();
+    }
+  });
+  field.addEventListener('paste', event => {
+    event.stopPropagation();
+    event.preventDefault();
+    if (!event.isTrusted || !folderShortcutScopeCurrent(scope)) return;
+    const marker = markerFromPaste(event);
+    const files = [...(event.clipboardData?.files || [])];
+    if (marker || files.length) {
+      close();
+      if (marker) pasteFolderShortcut(marker, parentId, scope);
+      else importFiles(files, 'paste-files', importTarget);
+    } else {
+      message.textContent = '剪贴板中没有文件夹快捷方式。请重新复制后粘贴。';
+      message.hidden = false;
+      position();
+    }
+  });
+  dialog.append(hint, field, message, cancel);
+  document.body.appendChild(dialog);
+  dialog.showModal();
+  position();
+  field.focus({ preventScroll: true });
+  window.visualViewport?.addEventListener('resize', position);
+  window.visualViewport?.addEventListener('scroll', position);
+  window.addEventListener('resize', position);
+}
+
+function handleWorkspacePaste(event) {
+  if (event.defaultPrevented) return;
+  if (Date.now() < state.suppressPasteUntil) {
+    event.preventDefault();
+    return;
+  }
+  const editable = isEditableElement(event.target) || isEditableElement() || state.inspectorEditing;
+  if (editable || state.shortcutCompositionTarget || blockingSurfaceOpen() || document.querySelector('dialog[open]')
+    || !$('#previewModal').classList.contains('hidden') || !hasCapability('importLocal')) return;
+  const clipboardFiles = [...(event.clipboardData?.files || [])];
+  const clipboardText = event.clipboardData?.getData('text/plain') || '';
+  const marker = markerFromPaste(event);
+  const scope = state.folderShortcuts;
+  const parentId = shortcutPasteParent(state.currentView);
+  const target = { folderId: importTargetFolderId(), libraryPath: state.library?.path, paneId: state.activePaneId };
+  const isWeb = window.eagleMV.platform === 'web';
+  if (marker && window.eagleMV.pasteFolderShortcutClipboard) {
+    if (parentId === undefined) return;
+    event.preventDefault();
+    pasteFolderShortcut(marker, parentId, scope).then(handled => {
+      if (!handled && folderShortcutScopeCurrent(scope)) importFiles(null, 'clipboard', target);
+    });
+    return;
+  }
+  if (isWeb) {
+    if (!clipboardFiles.length) return;
+    event.preventDefault();
+    importFiles(clipboardFiles, 'paste-files', target);
+    return;
+  }
+  const paths = clipboardFiles.map(file => window.eagleMV.pathForFile(file)).filter(Boolean);
+  event.preventDefault();
+  importFiles(paths.length ? paths : null, paths.length ? 'paste-files' : 'clipboard', {
+    ...target, clipboardText: isClipboardMarker(clipboardText) ? '' : clipboardText
+  });
+}
+
 async function cleanupBrokenFolderShortcuts(scope) {
   if (scope !== state.folderShortcuts || !scope.snapshot || scope.cleaning) return;
   const { libraryPath, snapshot: { revision } } = scope;
@@ -11543,20 +11821,22 @@ function openSidebarContextMenu(target, point) {
     return;
   }
   const focusOrigin = target.closest?.('.folder-row');
+  const instanceKey = focusOrigin?.dataset.folderInstanceKey;
+  const keys = selectedSidebarShortcutSources();
+  const shortcutSourceKeys = keys.includes(instanceKey) ? keys : null;
   if (focusOrigin?.dataset.shortcutId) {
     showContextMenuAt(point.x, point.y, { kind: 'folder-shortcut', ids: [], shortcutId: focusOrigin.dataset.shortcutId,
-      paneId: state.activePaneId, focusOrigin });
+      paneId: state.activePaneId, focusOrigin, shortcutSourceKeys });
     return;
   }
   const targetFolderId = focusOrigin?.dataset.folderId || null;
   // A row of several selected folders opens Eagle's menu for all of them.
   const selection = viewFolderSelection();
-  const instanceKey = focusOrigin?.dataset.folderInstanceKey;
   const hasShortcuts = selectionHasShortcuts(state.currentView.selectedFolderInstances);
   if (targetFolderId && selection && folderInstanceSelected(instanceKey || folderInstanceKey(targetFolderId), targetFolderId)
     && (selection.length > 1 || hasShortcuts)) {
     showContextMenuAt(point.x, point.y, { kind: 'sidebar-folders', ids: [], folderIds: [...selection], hasShortcuts,
-      paneId: state.activePaneId, focusOrigin });
+      paneId: state.activePaneId, focusOrigin, targetFolderId, shortcutSourceKeys });
     return;
   }
   showContextMenuAt(point.x, point.y, {
@@ -11589,6 +11869,12 @@ async function executeContextAction(action, payload) {
   if (action === 'set-folders-color') return setFoldersColor(payload.folderIds, payload.color);
   if (action === 'remove-folder-nodes') return removeFoldersById(payload.folderIds, { paneId: data.paneId });
   if (action === 'copy-folder-node') return selectedFeatureUI().copyFolder(payload.folderId);
+  if (action === 'copy-folder-shortcut') {
+    const key = data.focusOrigin?.dataset.folderInstanceKey
+      || (data.shortcutId ? `shortcut:${data.shortcutId}` : folderInstanceKey(payload.folderId));
+    return copyFolderShortcutSources(data.shortcutSourceKeys || [key], data.folderShortcutScope);
+  }
+  if (action === 'paste-folder-shortcut') return pasteFolderShortcutFromMenu(payload.parentId, data);
   if (action === 'create-folder-shortcut' || action === 'add-folder-shortcut') {
     if (data.folderShortcutScope !== state.folderShortcuts) return toast('资源库已切换，请重新操作');
     return openFolderShortcutPicker(action === 'create-folder-shortcut', payload.folderId, data);
@@ -11728,8 +12014,10 @@ function runMenuCommand(payload = {}) {
       if (hasCapability('export') && selectedIds.length) exportItems(selectedIds).catch(report);
       return;
     case 'copy-items': {
+      if (window.eagleMVMenuFocus().nativeCopy || blockingSurfaceOpen()) return;
       const ids = selectedActionIds({ includePreview: previewOpen });
       if (hasCapability('clipboardFiles') && ids.length) copySelectedFiles(ids).catch(error => toast(`复制失败：${error.message}`, 4000));
+      else if (!previewOpen && !ids.length) copySelectedFolderShortcut();
       return;
     }
     case 'select-all': selectAllItems(); return;
@@ -11884,12 +12172,16 @@ function focusSelectionTagInput(previewOpen) {
 
 // Main asks this before running a menu command (MENU_FOCUS_PROBE): a shortcut
 // typed into a field is ignored, and copy / select-all stay with the text.
+function workspaceTextSelected() {
+  const selection = window.getSelection?.();
+  return Boolean(selection && !selection.isCollapsed && selection.toString().length > 0);
+}
+
 window.eagleMVMenuFocus = () => {
   const target = document.activeElement;
   const editable = isEditableElement(target) || Boolean(target?.closest?.('iframe, webview')) || Boolean(state.inspectorEditing) ||
-    Boolean(document.querySelector('.web-copy-dialog[open], .feature-dialog[open]'));
-  const selection = window.getSelection?.();
-  const textSelected = Boolean(selection && !selection.isCollapsed && selection.toString().length > 0);
+    Boolean(state.shortcutCompositionTarget || document.querySelector('dialog[open]'));
+  const textSelected = workspaceTextSelected();
   return {
     editable,
     nativeCopy: editable || textSelected,
@@ -16016,27 +16308,11 @@ function bindEvents() {
   $('#previewModal').addEventListener('pointerup', releasePreviewPointer);
   $('#previewModal').addEventListener('pointercancel', releasePreviewPointer);
 
-  document.addEventListener('paste', event => {
-    if (Date.now() < state.suppressPasteUntil) {
-      event.preventDefault();
-      return;
-    }
-    const editable = isEditableElement(event.target) || isEditableElement() || state.inspectorEditing;
-    if (editable || blockingSurfaceOpen() || !$('#previewModal').classList.contains('hidden')) return;
-    if (!hasCapability('importLocal')) return;
-    const clipboardFiles = [...(event.clipboardData?.files || [])];
-    const paths = clipboardFiles.map(file => window.eagleMV.pathForFile(file)).filter(Boolean);
-    const clipboardText = event.clipboardData?.getData('text/plain') || '';
-    if (window.eagleMV.platform === 'web') {
-      // The web client can only upload files present in the browser paste
-      // event; the host-clipboard fallback is meaningless remotely.
-      if (!clipboardFiles.length) return;
-      event.preventDefault();
-      importFiles(clipboardFiles, 'paste-files');
-      return;
-    }
-    event.preventDefault();
-    importFiles(paths.length ? paths : null, paths.length ? 'paste-files' : 'clipboard', { clipboardText });
+  document.addEventListener('paste', handleWorkspacePaste);
+  document.addEventListener('compositionstart', event => { state.shortcutCompositionTarget = event.target; }, true);
+  document.addEventListener('compositionend', () => { state.shortcutCompositionTarget = null; }, true);
+  document.addEventListener('focusout', event => {
+    if (event.target === state.shortcutCompositionTarget) state.shortcutCompositionTarget = null;
   });
 
   document.addEventListener('focusin', event => {
@@ -16167,6 +16443,8 @@ function bindEvents() {
       return;
     }
     if (!editable && !previewOpen && primaryKey && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'z') {
+      if (undoSlot?.scope && (!keyboardPlatform.primaryKey(event) || keyboardPlatform.otherKey(event)
+        || event.defaultPrevented || event.repeat || event.isComposing)) return;
       event.preventDefault();
       runUndo();
       return;
@@ -16307,13 +16585,18 @@ function bindEvents() {
     // Eagle's preview moves the selection along as it pages, so its ⌘C
     // always means the viewed item (B3-01).
     const copyIds = selectedActionIds({ includePreview: previewOpen });
-    if (!editable && hasCapability('clipboardFiles') && !event.shiftKey && !event.altKey && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'c' && copyIds.length) {
-      const selection = window.getSelection?.();
-      const hasTextSelection = Boolean(selection && !selection.isCollapsed && selection.toString().length > 0);
-      if (!hasTextSelection) {
+    if (!editable && !event.defaultPrevented && !event.isComposing && event.keyCode !== 229 && primaryKey
+      && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'c') {
+      // On macOS the application menu owns physical ⌘C; synthetic keydown
+      // events (tests) do not hit NSMenu, while trusted ones must not double-run.
+      if ((window.eagleMV.platform === 'darwin' && event.metaKey && !event.ctrlKey && event.isTrusted) || workspaceTextSelected()) return;
+      if (copyIds.length && hasCapability('clipboardFiles')) {
         event.preventDefault();
         copySelectedFiles(copyIds).catch(error => toast(`复制失败：${error.message}`, 4000));
+      } else if (!previewOpen && !copyIds.length) {
+        copySelectedFolderShortcut(event);
       }
+      return;
     }
     if (!editable && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key) && !previewOpen && !event.altKey && !event.metaKey && !event.ctrlKey) {
       event.preventDefault();
@@ -16838,6 +17121,15 @@ function recordAppliedLibrarySnapshot(payload) {
   const scope = state.folderShortcuts;
   if (scope.libraryPath !== payload.library.path || (payload.hubInstance && scope.hubInstance !== payload.hubInstance)) {
     closeFolderShortcutPicker();
+    closeFolderShortcutPasteTarget();
+    state.folderShortcutPasteRead = null;
+    state.folderShortcutCopy = null;
+    document.querySelector('.web-copy-dialog[data-folder-shortcut-copy][open]')
+      ?.dispatchEvent(new Event('cancel', { cancelable: true }));
+    if (undoSlot?.scope === scope) {
+      undoSlot = null;
+      $('#toast').classList.add('hidden');
+    }
     state.folderShortcuts = {
       libraryPath: payload.library.path, hubInstance: payload.hubInstance, snapshot: null, model: null, folders: null
     };
@@ -17129,7 +17421,7 @@ function reconcileShortcutViews({ refreshView = true, reveal = false } = {}) {
     });
     redirected = true;
   }
-  if (pathInvalid) toast('快捷方式路径已失效，已返回可用的上一级', 4200);
+  if (pathInvalid) toast('快捷方式路径已失效，已返回可用的上一级', 4200, { preserveUndo: true });
   return redirected;
 }
 
@@ -17143,7 +17435,7 @@ async function readFolderShortcuts(scope) {
       if (scope === state.folderShortcuts) acceptFolderShortcuts(result);
     } catch (error) {
       if (scope !== state.folderShortcuts || scope.snapshot !== baseline) return;
-      if (scope.error !== error.message) toast(`快捷方式读取失败：${error.message}`, 5000);
+      if (scope.error !== error.message) toast(`快捷方式读取失败：${error.message}`, 5000, { preserveUndo: true });
       scope.error = error.message;
       renderFolderShortcutPicker();
     }

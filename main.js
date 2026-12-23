@@ -5,6 +5,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const os = require('node:os');
+const { randomUUID } = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
 const { pathToFileURL, fileURLToPath } = require('node:url');
 const { EagleClient } = require('./lib/eagle-client');
@@ -24,6 +25,7 @@ const { PinStore } = require('./lib/pin-store');
 const { FolderCoverStore } = require('./lib/folder-cover-store');
 const { FolderShortcutStore } = require('./lib/folder-shortcut-store');
 const { createFolderShortcutRPC } = require('./lib/folder-shortcut-rpc');
+const { clipboardMarkerPrefix, isClipboardMarker } = require('./src/folder-shortcuts');
 const { ManualOrderStore, orderKey } = require('./lib/manual-order-store');
 const { SupplementalItemStore } = require('./lib/supplemental-item-store');
 const { readText, saveText } = require('./lib/text-file-service');
@@ -2239,6 +2241,18 @@ async function importClipboard({ folderId, libraryPath, clipboardText = '' }, im
   }
 }
 
+const SHORTCUT_CLIPBOARD_TEXT_FORMATS = new Set([
+  'text/plain', 'public.utf8-plain-text', 'public.utf16-plain-text', 'public.utf16-external-plain-text',
+  'public.plain-text', 'NSStringPboardType', 'TEXT', 'STRING', 'UTF8_STRING'
+]);
+
+function readFolderShortcutClipboard() {
+  const marker = clipboard.readText();
+  if (!isClipboardMarker(marker) || clipboardFilePaths(clipboard).length || !clipboard.readImage().isEmpty()
+    || !clipboard.availableFormats().every(type => SHORTCUT_CLIPBOARD_TEXT_FORMATS.has(type))) return null;
+  return clipboard.readText() === marker ? marker : null;
+}
+
 // A picture dragged out of a web page as a data: address (D-08). Eagle's
 // drop hands it to uploadUrl, which decodes the base64 into a file; here it
 // becomes a temporary file imported like a pasted image, so the duplicate
@@ -2310,6 +2324,7 @@ const HOST_ONLY_CHANNELS = new Set([
   'items:import-folders:plan', 'items:import-folders:run',
   'item:show-in-finder', 'item:open-default', 'items:export', 'items:open-other',
   'items:share', 'clipboard:write-files', 'clipboard:write-text', 'shell:open-external',
+  'folder-shortcuts:clipboard-copy', 'folder-shortcuts:clipboard-read', 'folder-shortcuts:clipboard-paste',
   'item:start-drag', 'item:prepare-drag-icon', 'item:cancel-drag', 'window:new', 'window:initial-state',
   'window:focus', 'window:is-fullscreen', 'window:confirm-close', 'window:cancel-close',
   'window:defer-close',
@@ -3200,9 +3215,34 @@ function setupIPC() {
     hub, broadcast, store: new FolderShortcutStore(path.join(app.getPath('userData'), 'state', 'folder-shortcuts.json'))
   });
   handleRPC('folder-shortcuts:get', folderShortcuts.get);
-  handleRPC('folder-shortcuts:create', folderShortcuts.create);
+  handleRPC('folder-shortcuts:create', (event, payload) => folderShortcuts.create(event, payload));
   handleRPC('folder-shortcuts:remove', folderShortcuts.remove);
   handleRPC('folder-shortcuts:cleanup-broken', folderShortcuts.cleanupBroken);
+  handleRPC('folder-shortcuts:clipboard-set', folderShortcuts.clipboardSet);
+  handleRPC('folder-shortcuts:clipboard-get', folderShortcuts.clipboardGet);
+  handleRPC('folder-shortcuts:clipboard-copy', async (event, { libraryPath, targetFolderIds }) => {
+    const epoch = hub.libraryEpoch;
+    const marker = `${clipboardMarkerPrefix}${randomUUID()}`;
+    await folderShortcuts.clipboardSet(event, { libraryPath, marker, targetFolderIds });
+    hub.checkFolderShortcutLibrary(path.resolve(libraryPath), epoch);
+    clipboard.writeText(marker);
+    return { marker, written: true };
+  });
+  handleRPC('folder-shortcuts:clipboard-read', readFolderShortcutClipboard);
+  handleRPC('folder-shortcuts:clipboard-paste', async (event, payload) => {
+    if (!isClipboardMarker(payload.clipboardMarker) || readFolderShortcutClipboard() !== payload.clipboardMarker) {
+      return { clipboardChanged: true };
+    }
+    const changed = new Error('系统剪贴板已变化');
+    try {
+      return await folderShortcuts.create(event, payload, () => {
+        if (readFolderShortcutClipboard() !== payload.clipboardMarker) throw changed;
+      });
+    } catch (error) {
+      if (error === changed || readFolderShortcutClipboard() !== payload.clipboardMarker) return { clipboardChanged: true };
+      throw error;
+    }
+  });
   handleRPC('folder-covers:get', async (_event, { libraryPath }) => {
     await hub.ensureLibraryPath(libraryPath);
     return getFolderCoverStore().get(libraryPath);

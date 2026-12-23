@@ -4,6 +4,9 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
+const { webcrypto } = require('node:crypto');
+const folderShortcuts = require('../src/folder-shortcuts');
 
 // Drift guard for the web client: every window.eagleMV member the Electron
 // preload exposes must exist in the web shim (and vice versa), every channel
@@ -63,6 +66,74 @@ test('every channel the web shim calls is registered and web-exposed', () => {
     assert.ok(registered.has(channel), `shim 调用了未注册的通道：${channel}`);
     assert.ok(!hostOnly.has(channel), `shim 调用了 host-only 通道：${channel}`);
   }
+});
+
+test('the shim registers a device copy locally and reads only a complete plain-text snapshot', async () => {
+  const requests = [];
+  let copied;
+  const clipboard = {
+    writeText: async text => { copied = text; },
+    readText: () => assert.fail('text-only reads cannot verify the other clipboard formats')
+  };
+  const window = { EagleMVFolderShortcuts: folderShortcuts, addEventListener() {} };
+  vm.runInNewContext(shim, {
+    window, navigator: { clipboard }, crypto: webcrypto, location: new URL('http://fixture.invalid'),
+    WebSocket: class {}, document: {}, setTimeout: () => 0, clearTimeout() {},
+    fetch: async (_url, { body }) => {
+      requests.push(JSON.parse(body));
+      return { json: async () => ({ ok: true, result: null }) };
+    }
+  });
+  const bridge = window.eagleMV;
+  const request = { libraryPath: '/fixture.library', targetFolderIds: ['nested'] };
+  const pending = bridge.copyFolderShortcutClipboard(request);
+  assert.match(copied, /^eaglemv-folder-shortcut:v1:[\w-]+$/);
+  assert.equal((await pending).written, true);
+  assert.deepEqual(requests, [{ method: 'folder-shortcuts:clipboard-set', args: [{ ...request, marker: copied }] }]);
+  assert.equal(await bridge.readFolderShortcutClipboard(), undefined);
+  clipboard.read = async () => [{ types: ['text/plain'], getType: async () => new Blob([copied]) }];
+  assert.equal(await bridge.readFolderShortcutClipboard(), copied);
+  clipboard.read = async () => [{ types: ['text/plain', 'text/html'] }];
+  assert.equal(await bridge.readFolderShortcutClipboard(), null);
+  clipboard.read = async () => { throw new Error('permission denied'); };
+  assert.equal(await bridge.readFolderShortcutClipboard(), undefined);
+  await bridge.pasteFolderShortcutClipboard({ libraryPath: request.libraryPath, clipboardMarker: copied, parentId: null, revision: 1 });
+  assert.equal(requests[1].method, 'folder-shortcuts:create');
+});
+
+test('HTTP copy runs within the menu gesture and restores the previous text selection', async () => {
+  const calls = [];
+  let releaseRegistration;
+  let allowed = true;
+  const previousFocus = {
+    selectionStart: 2, selectionEnd: 6, selectionDirection: 'backward',
+    focus: () => calls.push('focus restored'),
+    setSelectionRange: (...range) => calls.push(range)
+  };
+  const field = {
+    focus() {}, select() { calls.push('marker selected'); }, remove() { calls.push('temporary field removed'); }
+  };
+  const document = {
+    activeElement: previousFocus, createElement: () => field, body: { appendChild() {} },
+    execCommand: command => { assert.equal(command, 'copy'); calls.push(field.value); return allowed; }
+  };
+  const window = { EagleMVFolderShortcuts: folderShortcuts, addEventListener() {} };
+  vm.runInNewContext(shim, {
+    window, navigator: {}, document, crypto: webcrypto, location: new URL('http://fixture.invalid'),
+    WebSocket: class {}, setTimeout: () => 0, clearTimeout() {},
+    fetch: () => new Promise(resolve => { releaseRegistration = () => resolve({ json: async () => ({ ok: true }) }); })
+  });
+  const request = { libraryPath: '/fixture.library', targetFolderIds: ['nested'] };
+  const pending = window.eagleMV.copyFolderShortcutClipboard(request);
+  assert.equal(calls[0], 'marker selected');
+  assert.match(calls[1], /^eaglemv-folder-shortcut:v1:[\w-]+$/);
+  assert.deepEqual(calls.slice(2), ['temporary field removed', 'focus restored', [2, 6, 'backward']]);
+  releaseRegistration();
+  assert.equal((await pending).written, true);
+  allowed = false;
+  const denied = window.eagleMV.copyFolderShortcutClipboard(request);
+  releaseRegistration();
+  assert.equal((await denied).written, false);
 });
 
 test('host-only channels are all real registered channels', () => {
