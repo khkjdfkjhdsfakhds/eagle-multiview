@@ -25,8 +25,10 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-cat
     const visible = selector => !document.querySelector(selector).classList.contains('hidden');
     const meta = () => Object.fromEntries([...document.querySelectorAll('#categoryMeta span')].map(span => [span.querySelector('em').textContent, span.textContent.slice(span.querySelector('em').textContent.length)]));
     for (let n = 0; n < 150 && !state.connected; n++) await wait(20);
+    state.library.folders = overlayFolder(state.library.folders, 'mv-folder', {
+      modificationTime: new Date(2026, 9, 1, 8, 5).getTime()
+    });
     const folder = state.library.folders.find(entry => entry.id === 'mv-folder');
-    folder.modificationTime = new Date(2026, 9, 1, 8, 5).getTime();
     const statsQueries = [];
     let releaseStats;
     window.eagleMV.viewStats = query => {

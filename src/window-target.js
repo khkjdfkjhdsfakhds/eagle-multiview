@@ -8,7 +8,13 @@
   const specialViews = new Set(['root', 'all', 'unfiled', 'untagged', 'recent', 'random', 'trash', 'tags']);
 
   function windowStateForView(view) {
-    if (view?.kind === 'folder' && view.id) return { view: { kind: 'folder', id: view.id } };
+    if (view?.kind === 'folder' && view.id) {
+      const target = { kind: 'folder', id: view.id };
+      if (Array.isArray(view.shortcutTrail) && view.shortcutTrail.length) {
+        target.shortcutTrail = view.shortcutTrail.map(({ type, id }) => ({ type, id }));
+      }
+      return { view: target };
+    }
     if (view?.kind === 'smart' && view.id) {
       return { view: { kind: 'smart', id: view.id, ...(view.name ? { name: view.name } : {}) } };
     }

@@ -22,3 +22,11 @@ test('path-based new windows carry only the current view location', () => {
     view: { kind: 'trash' }
   });
 });
+
+test('path-based new windows preserve an independent shortcut trail', () => {
+  const shortcutTrail = [{ type: 'shortcut', id: 'sc_mount', name: 'Mount' }, { type: 'folder', id: 'child' }];
+  const result = windowStateForView({ kind: 'folder', id: 'child', shortcutTrail });
+  assert.deepEqual(result, { view: { kind: 'folder', id: 'child',
+    shortcutTrail: [{ type: 'shortcut', id: 'sc_mount' }, { type: 'folder', id: 'child' }] } });
+  assert.notEqual(result.view.shortcutTrail[1], shortcutTrail[1]);
+});

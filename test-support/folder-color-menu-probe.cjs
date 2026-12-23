@@ -20,8 +20,8 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-fol
     const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     const assert = (value, message) => { if (!value) throw Error(message); };
     for (let n = 0; n < 150 && !state.connected; n++) await wait(20);
+    state.library.folders = overlayFolder(state.library.folders, 'mv-folder', { iconColor: 'red' });
     const folder = state.library.folders.find(entry => entry.id === 'mv-folder');
-    folder.iconColor = 'red';
     renderFolderTree();
     const calls = [];
     window.eagleMV.updateFolderProperties = async request => {

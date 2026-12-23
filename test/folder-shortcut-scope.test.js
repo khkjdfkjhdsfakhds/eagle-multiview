@@ -86,6 +86,15 @@ test('indexed search keeps the exact same scope and result order, including afte
   assert.deepEqual(await hub.viewIds(query), ['shared']);
 });
 
+test('multi-select keeps surviving folders after its first root is deleted', async t => {
+  const { hub, libraryPath } = await fixture(t);
+  const query = { libraryPath, folderId: 'deleted', folderScopeRoots: ['deleted', 'target', 'unrelated'],
+    folderIds: ['deleted', 'target', 'leaf', 'unrelated', 'unrelated', 'child'] };
+  const page = await hub.query(query);
+  assert.deepEqual(page.data.map(asset => asset.id), ['outside', 'shared', 'target-only']);
+  assert.deepEqual(await hub.viewStats(query), { count: 3, size: 105 });
+});
+
 test('an in-flight page or locate from the old library is rejected after a library switch', async t => {
   const { hub, client, libraryPath } = await fixture(t);
   let release;

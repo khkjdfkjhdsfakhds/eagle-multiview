@@ -17,12 +17,11 @@ async function run() {
     for (let i = 0; i < 150 && !(window.state?.connected && state.library?.folders?.length); i += 1) await wait(20);
     const folders = state.library.folders;
     const folder = folders[0];
-    folder.iconColor = 'red';
-    delete folder.color;
+    state.library.folders = overlayFolder(folders, folder.id, { iconColor: 'red', color: undefined });
     // T-06: the lock badge, the quick-access row and the locked-folder guard
     // are checked in the rendered sidebar, not in the source text.
     const locked = folders.find(entry => entry !== folder) || folders[0];
-    locked.password = 'secret';
+    state.library.folders = overlayFolder(state.library.folders, locked.id, { password: 'secret' });
     state.library.quickAccess = [{ type: 'folder', id: folder.id }];
     const quickBefore = typeof quickAccessEntries === 'function';
     renderFolderTree();

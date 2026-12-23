@@ -18,8 +18,8 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-sub
   const setup = `(async () => {
     const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     for (let n = 0; n < 150 && !state.connected; n++) await wait(20);
-    const parent = state.library.folders.find(folder => folder.id === 'mv-folder');
-    parent.children = Array.from({ length: 50 }, (_, index) => ({ id: 'sub-' + index, name: '子文件夹 ' + index, imageCount: index, children: [] }));
+    const children = Array.from({ length: 50 }, (_, index) => ({ id: 'sub-' + index, name: '子文件夹 ' + index, imageCount: index, children: [] }));
+    state.library.folders = overlayFolder(state.library.folders, 'mv-folder', { children });
     renderPaneLayout('vertical2', { refresh: false });
     await wait(30);
     for (const pane of state.panes) {

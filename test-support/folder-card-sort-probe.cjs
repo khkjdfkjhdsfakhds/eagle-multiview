@@ -20,12 +20,12 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-fol
     for (let n = 0; n < 150 && !state.connected; n++) await wait(20);
     const idAt = time => time.toString(36).toUpperCase() + 'AAAAA';
     // Tree order differs from every sort.
-    const parent = state.library.folders.find(folder => folder.id === 'mv-folder');
-    parent.children = [
+    const children = [
       { id: idAt(1700000300000), name: 'b', modificationTime: 1700000900000, children: [] },
       { id: idAt(1700000100000), name: 'a 10', modificationTime: 1700000700000, children: [] },
       { id: idAt(1700000200000), name: 'A 2', modificationTime: 1700000800000, children: [] }
     ];
+    state.library.folders = overlayFolder(state.library.folders, 'mv-folder', { children });
     assert(renderPaneLayout('vertical2', { refresh: false }) === true, 'two-pane layout refused');
     await wait(50);
     const [left, right] = state.panes;
@@ -33,7 +33,7 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-fol
       pane.currentView = { kind: 'folder', id: 'mv-folder' };
       await refresh({ reset: true, paneId: pane.id });
     }
-    const names = paneId => [...paneQuery(paneId, '#itemGrid').querySelectorAll('.folder-card')].map(card => parent.children.find(folder => folder.id === card.dataset.openFolder)?.name);
+    const names = paneId => [...paneQuery(paneId, '#itemGrid').querySelectorAll('.folder-card')].map(card => children.find(folder => folder.id === card.dataset.openFolder)?.name);
     const choose = async (paneId, sort, dir) => {
       activatePane(paneId);
       paneQuery(paneId, '#sortSelectButton').click();

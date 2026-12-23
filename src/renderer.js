@@ -3636,10 +3636,13 @@ function folderCardMarkup(folder, { path = false, entry } = {}) {
 function folderShortcutModel() {
   const extras = state.folderShortcuts;
   const folders = state.library?.folders;
-  if (!extras.model || extras.folders !== folders) {
+  const libraryPath = state.library?.path || null;
+  const shortcuts = extras.libraryPath === libraryPath ? extras.snapshot?.shortcuts : null;
+  if (!extras.model || extras.folders !== folders || extras.modelShortcuts !== shortcuts || extras.modelLibraryPath !== libraryPath) {
     extras.folders = folders;
-    extras.model = window.EagleMVFolderShortcuts.buildModel(folders,
-      extras.libraryPath === state.library?.path ? extras.snapshot?.shortcuts : []);
+    extras.modelShortcuts = shortcuts;
+    extras.modelLibraryPath = libraryPath;
+    extras.model = window.EagleMVFolderShortcuts.buildModel(folders, shortcuts || []);
   }
   return extras.model;
 }
@@ -4405,7 +4408,6 @@ function emptyStateCopy() {
 }
 
 function renderGrid({ preserveScroll = true } = {}) {
-  if (state.folderShortcuts) state.folderShortcuts.model = null;
   const scroller = $('#gridScroller');
   const scrollTop = scroller.scrollTop;
   // withActivePane changes the data proxy temporarily, but it does not move
@@ -5321,22 +5323,36 @@ function orderedTreeEntries(parentId, trail) {
   return folderShortcutModel().entries(parentId, trail, treeFolderOrder(parentId));
 }
 
+function folderTreeAncestors(parentId, trail) {
+  if (!parentId) return new Set();
+  const model = folderShortcutModel();
+  const resolved = trail && model.resolveTrail({ id: parentId, shortcutTrail: trail });
+  return new Set(resolved?.valid
+    ? resolved.entries.map(entry => entry.view.id)
+    : model.path(parentId).map(folder => folder.id));
+}
+
 // One level of the folder section in display order, and how many rows it draws.
-function folderTreeNodesHTML(parentId = null, trail) {
+function folderTreeNodesHTML(parentId = null, trail, ancestors = folderTreeAncestors(parentId, trail)) {
   let rows = 0;
-  const html = orderedTreeEntries(parentId, trail).map(entry => {
-    const built = folderTreeNodeHTML(entry);
+  const html = orderedTreeEntries(parentId, trail).filter(entry => !ancestors.has(entry.view?.id)).map(entry => {
+    const built = folderTreeNodeHTML(entry, ancestors);
     rows += built.rows;
     return built.html;
   }).join('');
   return { html, rows };
 }
 
-function folderTreeNodeHTML(entry) {
+function folderTreeNodeHTML(entry, ancestors) {
   const expanded = state.expandedFolders.has(entry.key);
   const hasChildren = Boolean(entry.view && folderTreeHasChildren(entry.folder));
   const row = folderTreeRowHTML(entry, expanded, hasChildren);
-  const branch = expanded && hasChildren ? folderTreeNodesHTML(entry.view.id, entry.view.shortcutTrail) : null;
+  let branch;
+  if (expanded && hasChildren) {
+    ancestors.add(entry.view.id);
+    branch = folderTreeNodesHTML(entry.view.id, entry.view.shortcutTrail, ancestors);
+    ancestors.delete(entry.view.id);
+  }
   return { html: `<div class="folder-node">${row}${branch ? folderTreeBranchHTML(branch) : ''}</div>`,
     rows: 1 + (branch?.rows || 0) };
 }
@@ -5350,8 +5366,8 @@ function folderTreeMarkupElement(markup) {
 // Brings one level (the .folder-node elements of `container` after `after`)
 // in line with the folders it should show; nodes still wanted are kept.
 // Returns the rows the level now draws.
-function reconcileFolderTreeLevel(container, after, parentId, trail) {
-  const ordered = orderedTreeEntries(parentId, trail);
+function reconcileFolderTreeLevel(container, after, parentId, trail, ancestors = folderTreeAncestors(parentId, trail)) {
+  const ordered = orderedTreeEntries(parentId, trail).filter(entry => !ancestors.has(entry.view?.id));
   const wanted = new Set(ordered.map(entry => entry.key));
   const existing = new Map();
   for (let node = after ? after.nextElementSibling : container.firstElementChild, next; node; node = next) {
@@ -5365,9 +5381,9 @@ function reconcileFolderTreeLevel(container, after, parentId, trail) {
   let rows = 0;
   for (const entry of ordered) {
     let node = existing.get(entry.key);
-    if (node) rows += reconcileFolderTreeNode(node, entry);
+    if (node) rows += reconcileFolderTreeNode(node, entry, ancestors);
     else {
-      const built = folderTreeNodeHTML(entry);
+      const built = folderTreeNodeHTML(entry, ancestors);
       node = folderTreeMarkupElement(built.html);
       rows += built.rows;
     }
@@ -5377,7 +5393,7 @@ function reconcileFolderTreeLevel(container, after, parentId, trail) {
   return rows;
 }
 
-function reconcileFolderTreeNode(node, entry) {
+function reconcileFolderTreeNode(node, entry, ancestors) {
   const { key, view, folder } = entry;
   const expanded = state.expandedFolders.has(key);
   const hasChildren = Boolean(view && folderTreeHasChildren(folder));
@@ -5390,14 +5406,19 @@ function reconcileFolderTreeNode(node, entry) {
   }
   const box = node.lastElementChild?.classList.contains('folder-children') ? node.lastElementChild : null;
   if (!expanded || !hasChildren) { box?.remove(); return 1; }
+  ancestors ||= folderTreeAncestors(view.id, view.shortcutTrail);
+  ancestors.add(view.id);
+  let rows;
   if (box) {
-    const rows = reconcileFolderTreeLevel(box, null, view.id, view.shortcutTrail);
+    rows = reconcileFolderTreeLevel(box, null, view.id, view.shortcutTrail, ancestors);
     setFolderBranchRows(box, rows);
-    return 1 + rows;
+  } else {
+    const branch = folderTreeNodesHTML(view.id, view.shortcutTrail, ancestors);
+    node.insertAdjacentHTML('beforeend', folderTreeBranchHTML(branch));
+    rows = branch.rows;
   }
-  const branch = folderTreeNodesHTML(view.id, view.shortcutTrail);
-  node.insertAdjacentHTML('beforeend', folderTreeBranchHTML(branch));
-  return 1 + branch.rows;
+  ancestors.delete(view.id);
+  return 1 + rows;
 }
 
 // The sidebar's 筛选 box (Eagle's #folder-search, 查找 › 筛选侧栏项目 ⌥⇧F):
@@ -5454,7 +5475,6 @@ function bindSidebarFilter() {
 
 function renderFolderTree() {
   if (!state.library) return;
-  if (state.folderShortcuts) state.folderShortcuts.model = null;
   // The sidebar highlights the pane the user is in, even when a background
   // pane's refresh is what asked for the redraw (B2-07).
   if (renderingBackgroundPane()) return withActivePane(foregroundPaneId, renderFolderTree);
@@ -5554,8 +5574,11 @@ function toggleFolder(row) {
   } else state.expandedFolders.add(key);
   if (!row?.dataset.folderInstanceKey || sidebarFilterKeyword()) return renderFolderTree();
   const view = descriptorFromTarget(row);
-  const entry = view.shortcutTrail ? folderShortcutModel().resolveTrail(view).entries.at(-1)
-    : { key, view, folder: libraryFolder(view.id) };
+  let entry;
+  if (view.shortcutTrail) {
+    const resolved = folderShortcutModel().resolveTrail(view);
+    entry = resolved.valid ? resolved.entries.at(-1) : null;
+  } else entry = { key, view, folder: libraryFolder(view.id) };
   if (!entry?.folder) return renderFolderTree();
   const node = row.parentElement;
   const oldRows = Number(node.querySelector(':scope > .folder-children')?.style.getPropertyValue('--folder-rows') || 0);
@@ -9074,7 +9097,6 @@ function rememberViewPosition(paneId = state.activePaneId) {
 
 function navigate(view, { record = true, refreshView = true, skipDiscard = false, restoreScroll = true, exitSearch = false, query = null } = {}) {
   if (!state.library) return;
-  if (state.folderShortcuts) state.folderShortcuts.model = null;
   if (view.shortcutTrail) {
     if (!state.folderShortcuts.snapshot) {
       if (record) { toast('正在读取快捷方式，请稍后重试'); return false; }
@@ -9634,7 +9656,9 @@ function locateCurrentFolder() {
   const folders = state.library?.folders || [];
   if (!folders.length) return;
   const view = state.currentView;
-  const virtualParent = view.shortcutTrail && folderShortcutModel().resolveTrail(view).entries.at(-2);
+  const model = folderShortcutModel();
+  const resolved = view.shortcutTrail && model.resolveTrail(view);
+  const virtualParent = resolved?.valid ? resolved.entries.at(-2) : null;
   const canonicalParent = view.kind === 'folder' && !view.shortcutTrail ? findFolderPath(folders, view.id).at(-2) : null;
   const reference = virtualParent?.folder || canonicalParent || folders[0];
   const referenceKey = virtualParent?.key || folderInstanceKey(reference.id);
@@ -9645,14 +9669,26 @@ function locateCurrentFolder() {
   state.expandedFolders.clear();
   if (expand) {
     if (filter) sidebarFilter = $('#sidebarFilterInput').value = '';
-    const addAll = (parentId, trail) => {
-      for (const entry of folderShortcutModel().entries(parentId, trail)) {
-        if (!entry.view || !folderTreeHasChildren(entry.folder)) continue;
+    const roots = model.entries(null);
+    // Count displayed rows, including leaves: each mount can expose the
+    // same subtree again along a different path.
+    let remaining = Math.max(20000, model.canonical.size * 4) - roots.length;
+    const addAll = (entries, ancestors = new Set()) => {
+      for (const entry of entries) {
+        if (remaining <= 0) break;
+        const id = entry.view?.id;
+        if (!id || ancestors.has(id) || !folderTreeHasChildren(entry.folder)) continue;
+        const children = model.entries(id, entry.view.shortcutTrail);
+        if (children.length > remaining) { remaining = 0; break; }
+        remaining -= children.length;
         state.expandedFolders.add(entry.key);
-        addAll(entry.view.id, entry.view.shortcutTrail);
+        ancestors.add(id);
+        addAll(children, ancestors);
+        ancestors.delete(id);
       }
     };
-    addAll(null);
+    addAll(roots);
+    if (remaining <= 0 && (!view.shortcutTrail || resolved.valid)) revealViewPath(view);
   }
   renderFolderTree();
   if (expand) {
@@ -10932,15 +10968,26 @@ function paneLayoutMenuMarkup(paneId = state.activePaneId) {
 function capturePaneReveal(data) {
   const source = paneById(data.paneId || state.activePaneId);
   if (!source) return null;
-  const folderId = data.kind === 'folder' ? data.folderId : data.kind === 'sidebar' ? data.targetFolderId : null;
-  const isPath = ['workspace', 'folder', 'sidebar', 'smart-folder'].includes(data.kind);
+  const folderPath = ['folder', 'sidebar', 'folder-shortcut'].includes(data.kind);
+  const isPath = folderPath || ['workspace', 'smart-folder'].includes(data.kind);
+  let view;
+  if (folderPath) {
+    const origin = data.focusOrigin?.dataset;
+    const folderId = origin?.targetFolderId
+      || (data.kind === 'folder-shortcut' && shortcutRecord(data.shortcutId)?.targetFolderId)
+      || (data.kind === 'sidebar' ? data.targetFolderId : data.folderId);
+    if (folderId) {
+      view = { kind: 'folder', id: folderId };
+      if (origin?.shortcutTrail) {
+        try { view.shortcutTrail = JSON.parse(origin.shortcutTrail); } catch {}
+      }
+    }
+  } else if (data.kind === 'smart-folder') view = { kind: 'smart', id: data.smartFolderId };
   return {
     sourcePaneId: source.id,
     libraryPath: state.library?.path,
     layout: $('#paneLayout').dataset.layout,
-    view: folderId ? { kind: 'folder', id: folderId }
-      : data.kind === 'smart-folder' ? { kind: 'smart', id: data.smartFolderId }
-      : { ...source.currentView },
+    view: view || structuredClone(source.currentView),
     query: isPath ? createQuery() : cloneQuery(source.query),
     ids: isPath ? [] : [...new Set(data.ids || [])],
     loadedCount: isPath ? 0 : source.items.length
@@ -10973,7 +11020,10 @@ async function revealInPane(context, targetPaneId) {
   }
   if (context.view.kind === 'folder') {
     const folder = findFolder(state.library?.folders, context.view.id);
-    if (!folder || folder.password) { toast('目标文件夹不可用或已加密'); return false; }
+    if (!folder || folder.password || (context.view.shortcutTrail && !folderShortcutModel().resolveTrail(context.view).valid)) {
+      toast('目标文件夹不可用或已加密');
+      return false;
+    }
   }
   const previousPaneId = state.activePaneId;
   if (!activatePane(target.id)) return false;
@@ -11225,6 +11275,7 @@ function contextMenuMarkup(data) {
       `<div class="context-menu-note" id="shortcutMenuDescription">${escapeHTML(record
         ? shortcutPresentation(record).title : '快捷方式已移除')}</div>`,
       ...(record && folderShortcutModel().status.get(record.id)?.ok ? [
+        revealInPaneMenuMarkup(data),
         contextMenuRow({ icon: 'folder', label: '定位到原文件夹', action: 'locate-shortcut-target' }),
         ...folderShortcutMenuRows(record.targetFolderId)
       ] : []),
@@ -11406,6 +11457,7 @@ function contextMenuAriaLabel(kind) {
   if (kind === 'list-columns') return '列表显示的列';
   if (kind === 'new-menu') return '新建项目';
   if (kind === 'sidebar-folders') return '文件夹操作菜单';
+  if (kind === 'folder-shortcut') return '文件夹快捷方式操作菜单';
   return '素材操作菜单';
 }
 
@@ -11416,7 +11468,7 @@ function openSelectionInNewWindow(ids = []) {
   }
   const uniqueIds = [...new Set(ids || [])].filter(Boolean);
   return window.eagleMV.newWindow({
-    view: { ...state.currentView },
+    view: structuredClone(state.currentView),
     query: cloneQuery(state.query),
     selectedIds: uniqueIds,
     previewId: uniqueIds.length === 1 ? uniqueIds[0] : null
@@ -11547,9 +11599,7 @@ function renderFolderShortcutPicker() {
   const model = folderShortcutModel();
   const input = $('#folderShortcutPickerSearch');
   const rows = $('#folderShortcutPickerRows');
-  const focused = rows.contains(document.activeElement) ? document.activeElement.dataset.shortcutChoice : null;
-  const search = input.value.trim();
-  const matching = window.EagleMVQuickSwitch.filter;
+  const search = picker.composing ? picker.filteredSearch ?? '' : input.value.trim();
   const endpoint = $('#folderShortcutPickerEndpoint');
   endpoint.textContent = shortcutEndpointLabel(picker.folderId);
   $('#folderShortcutPickerStatus').textContent = picker.message || scope.error || (!scope.snapshot ? '正在读取快捷方式…' : '');
@@ -11558,22 +11608,43 @@ function renderFolderShortcutPicker() {
   const currentChoice = pickerChoice(picker, picker.selected, model);
   $('#folderShortcutPickerConfirm').disabled = Boolean(picker.busy || !scope.snapshot || scope.error
     || picker.selected === undefined || !currentChoice.ok);
-  let filtered = picker.choices.slice();
-  if (search) {
-    const matches = new Set([...matching(picker.choices, search), ...matching(picker.choices, search, entry => entry.path)]);
-    filtered = filtered.filter(entry => matches.has(entry));
+  const choiceRow = id => rows.querySelector(`[data-shortcut-choice="${CSS.escape(id ?? '')}"]`);
+  if (picker.renderedModel === model && picker.renderedSearch === search && picker.renderedBusy === picker.busy) {
+    const previous = picker.renderedSelected;
+    if (previous !== picker.selected) {
+      if (previous !== undefined) choiceRow(previous)?.setAttribute('aria-pressed', 'false');
+      if (picker.selected !== undefined) choiceRow(picker.selected)?.setAttribute('aria-pressed', 'true');
+      picker.renderedSelected = picker.selected;
+    }
+    return;
   }
-  if (picker.fromSource) filtered.unshift({ id: null, path: '资源库根目录' });
-  rows.innerHTML = filtered.map(({ id, path }) => {
+  if (picker.filteredModel !== model || picker.filteredSearch !== search) {
+    let filtered = picker.choices;
+    if (search) {
+      const matching = window.EagleMVQuickSwitch.filter;
+      const matches = new Set([...matching(filtered, search), ...matching(filtered, search, entry => entry.path)]);
+      filtered = filtered.filter(entry => matches.has(entry));
+    }
+    picker.filteredChoices = picker.fromSource ? [{ id: null, path: '资源库根目录' }, ...filtered] : filtered;
+    picker.filteredModel = model;
+    picker.filteredSearch = search;
+  }
+  const focused = rows.contains(document.activeElement) ? document.activeElement.dataset.shortcutChoice : null;
+  rows.innerHTML = picker.filteredChoices.map(({ id, path }) => {
     const { ok, reason } = pickerChoice(picker, id, model);
     return `<button type="button" data-shortcut-choice="${escapeHTML(id ?? '')}" aria-pressed="${id === picker.selected}" aria-disabled="${!ok || picker.busy}"><span>${escapeHTML(path)}</span>${reason ? `<small>${escapeHTML(reason)}</small>` : ''}</button>`;
   }).join('') || '<p>没有匹配的文件夹</p>';
-  if (focused != null) (rows.querySelector(`[data-shortcut-choice="${CSS.escape(focused)}"]`) || input).focus({ preventScroll: true });
+  picker.renderedModel = model;
+  picker.renderedSearch = search;
+  picker.renderedBusy = picker.busy;
+  picker.renderedSelected = picker.selected;
+  if (focused != null) (choiceRow(focused) || input).focus({ preventScroll: true });
 }
 
 function closeFolderShortcutPicker() {
   const picker = state.folderShortcutPicker;
   if (!picker) return;
+  picker.composing = false;
   state.folderShortcutPicker = null;
   $('#folderShortcutPicker').close();
   const origin = picker.focusOrigin;
@@ -11591,7 +11662,7 @@ function openFolderShortcutPicker(fromSource, folderId, data) {
   if (state.folderShortcutPicker || !state.library?.path) return;
   const scope = state.folderShortcuts;
   state.folderShortcutPicker = {
-    scope, fromSource, folderId, shortcutId: data.shortcutId, paneId: data.paneId, busy: false, message: '',
+    scope, fromSource, folderId, shortcutId: data.shortcutId, paneId: data.paneId, busy: false, composing: false, message: '',
     focusOrigin: data.focusOrigin || document.activeElement
   };
   $('#folderShortcutPickerTitle').textContent = fromSource ? '创建快捷方式到…' : '添加现有文件夹（快捷方式）…';
@@ -11635,9 +11706,22 @@ function bindFolderShortcutPicker() {
   const dialog = $('#folderShortcutPicker');
   const search = $('#folderShortcutPickerSearch');
   const rows = $('#folderShortcutPickerRows');
-  search.addEventListener('input', () => {
-    state.folderShortcutPicker.selected = undefined;
+  const applySearch = () => {
+    const picker = state.folderShortcutPicker;
+    if (!picker) return;
+    picker.selected = undefined;
     renderFolderShortcutPicker();
+  };
+  search.addEventListener('compositionstart', () => {
+    if (state.folderShortcutPicker) state.folderShortcutPicker.composing = true;
+  });
+  search.addEventListener('compositionend', () => {
+    if (!state.folderShortcutPicker) return;
+    state.folderShortcutPicker.composing = false;
+    applySearch();
+  });
+  search.addEventListener('input', event => {
+    if (!event.isComposing && !state.folderShortcutPicker?.composing) applySearch();
   });
   rows.addEventListener('click', event => {
     const row = event.target.closest('[data-shortcut-choice]');
@@ -11647,7 +11731,7 @@ function bindFolderShortcutPicker() {
     renderFolderShortcutPicker();
   });
   dialog.addEventListener('keydown', event => {
-    if (event.isComposing) return;
+    if (event.isComposing || state.folderShortcutPicker?.composing) return;
     const row = event.target.closest('[data-shortcut-choice]');
     if (['ArrowDown', 'ArrowUp'].includes(event.key) && (row || event.target === search)) {
       event.preventDefault();
@@ -11658,7 +11742,16 @@ function bindFolderShortcutPicker() {
     } else if (event.key === 'Enter' && (event.target === search || row)) {
       event.preventDefault();
       if (row?.getAttribute('aria-disabled') === 'true') return;
-      const choice = row || rows.querySelector('[data-shortcut-choice][aria-disabled="false"]');
+      let choice = row;
+      if (event.target === search) {
+        const keyword = search.value.trim();
+        if (keyword) {
+          choice = rows.querySelector('[data-shortcut-choice]:not([data-shortcut-choice=""])[aria-disabled="false"]');
+          if (!choice && window.EagleMVQuickSwitch.filter([{ name: '资源库根目录', path: '资源库根目录' }], keyword).length) {
+            choice = rows.querySelector('[data-shortcut-choice=""][aria-disabled="false"]');
+          }
+        } else choice = rows.querySelector('[data-shortcut-choice][aria-disabled="false"]');
+      }
       if (!choice) return;
       choice.click();
       submitFolderShortcutPicker();
@@ -11800,6 +11893,9 @@ async function pasteFolderShortcut(clipboardMarker, parentId, scope) {
 async function pasteFolderShortcutFromMenu(parentId, data) {
   const scope = data.folderShortcutScope;
   if (!folderShortcutScopeCurrent(scope) || !state.connected || parentId === undefined) return;
+  if (data.shortcutId && !folderShortcutModel().status.get(data.shortcutId)?.ok) {
+    return toast('此快捷方式已失效或移除', 4000, { preserveUndo: true });
+  }
   const attempt = {};
   state.folderShortcutPasteRead = attempt;
   let marker;
@@ -11814,6 +11910,9 @@ async function pasteFolderShortcutFromMenu(parentId, data) {
   }
   if (state.folderShortcutPasteRead !== attempt || !folderShortcutScopeCurrent(scope)) return;
   state.folderShortcutPasteRead = null;
+  if (data.shortcutId && !folderShortcutModel().status.get(data.shortcutId)?.ok) {
+    return toast('此快捷方式已失效或移除', 4000, { preserveUndo: true });
+  }
   if (blockingSurfaceOpen() || document.querySelector('dialog[open]') || !$('#previewModal').classList.contains('hidden')) return;
   const importTarget = { folderId: parentId, libraryPath: scope.libraryPath, paneId: data.paneId };
   if (window.eagleMV.platform !== 'web') {
@@ -12626,6 +12725,11 @@ async function createNewDocument(type, { folderId = null, paneId = state.activeP
   const libraryPath = state.library?.path;
   const viewKey = descriptorKey(sourcePane.currentView);
   const targetFolderId = folderId || null;
+  if (targetFolderId && sourcePane.currentView.kind === 'folder' && sourcePane.currentView.id === targetFolderId
+    && folderShortcutModel().writableFolderId(sourcePane.currentView) !== targetFolderId) {
+    toast('新建位置已失效，请重新选择');
+    return false;
+  }
   const operationToken = beginForegroundOperation(`正在创建 ${config.label}…`, { key: `create-document:${libraryPath}:${targetFolderId || 'unfiled'}` });
   if (!operationToken) return false;
   state.importing = true;
@@ -17553,7 +17657,6 @@ function acceptFolderShortcuts(payload) {
   if (!previous || payload.revision > previous.revision) {
     const previousModel = previous ? folderShortcutModel() : null;
     scope.snapshot = payload;
-    scope.model = null;
     const status = folderShortcutModel().status;
     const changedParents = new Set();
     const moved = new Set();
@@ -17574,6 +17677,8 @@ function acceptFolderShortcuts(payload) {
     }
     const redirected = reconcileShortcutViews({ reveal: !previous });
     if (changedParents.size || redirected) {
+      categoryStatsRevision += 1;
+      categoryStatsCache.clear();
       renderFolderTree();
       for (const pane of state.panes) {
         const selectedShortcutId = shortcutIdForCard(pane.selectedFolderCard);
@@ -17592,11 +17697,11 @@ function acceptFolderShortcuts(payload) {
             const movedSelection = moved.has(selectedShortcutId) && selectedFolderKey
               && !paneQuery(pane.id, `.folder-card[data-folder-instance-key="${CSS.escape(selectedFolderKey)}"]`);
             if (movedSelection) pane.selectedFolderCard = null;
-            if ((removedSelection || movedSelection) && !renderingBackgroundPane() && !pane.selected.size) renderInspector();
           });
         }
       }
       refreshPanesForFolderTree();
+      if (activePane() && !activePane().selected.size) renderInspector();
     }
   } else if (payload.libraryEpoch !== previous.libraryEpoch) {
     scope.snapshot = payload;

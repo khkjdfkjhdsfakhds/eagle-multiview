@@ -19,8 +19,9 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-car
     const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     const assert = (value, message) => { if (!value) throw Error(message); };
     for (let n = 0; n < 150 && !state.connected; n++) await wait(20);
-    const parent = state.library.folders.find(folder => folder.id === 'mv-folder');
-    parent.children = [{ id: 'mv-child', name: '子', imageCount: 1, children: [] }];
+    state.library.folders = overlayFolder(state.library.folders, 'mv-folder', {
+      children: [{ id: 'mv-child', name: '子', imageCount: 1, children: [] }]
+    });
     const own = window.__inspectorRefresh.items;
     const childItem = { id: 'c-0', name: 'Child', ext: 'webp', width: 20, height: 30, size: 4096, modificationTime: 5, folders: ['mv-child'], tags: ['t'], comments: [{}, {}] };
     const queries = [];

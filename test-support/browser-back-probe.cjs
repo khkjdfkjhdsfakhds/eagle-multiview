@@ -24,7 +24,9 @@ app.setPath('userData', require('./temp-userdata.cjs').tempUserData('eaglemv-bro
     const assert = (value, message) => { if (!value) throw Error(message); };
     for (let n = 0; n < 150 && !state.connected; n++) await wait(20);
     assert(document.body.classList.contains('browser-back'), 'browser client not detected');
-    state.library.folders.find(folder => folder.id === 'mv-folder').children = [{ id: 'child', name: '子文件夹', children: [] }];
+    state.library.folders = overlayFolder(state.library.folders, 'mv-folder', {
+      children: [{ id: 'child', name: '子文件夹', children: [] }]
+    });
     navigate({ kind: 'folder', id: 'mv-folder' });
     await wait(80);
     const settle = async () => { document.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true })); await wait(40); };

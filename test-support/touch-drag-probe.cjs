@@ -69,10 +69,11 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
   await until(`state.connected && state.manualOrdersReady`, 'connect');
   await js(`(() => {
-    state.library.folders.find(folder => folder.id === 'mv-folder').children = [
+    const children = [
       { id: 'child-1', name: 'child one', children: [] },
       { id: 'child-2', name: 'child two', children: [] }
     ];
+    state.library.folders = overlayFolder(state.library.folders, 'mv-folder', { children });
     navigate({ kind: 'folder', id: 'mv-folder' }, { skipDiscard: true });
   })()`);
   await until(`document.querySelectorAll('.item-card').length === 4 && document.querySelectorAll('.folder-card').length === 2 && !activePane().loading`, 'grid');

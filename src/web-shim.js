@@ -318,9 +318,13 @@
       previousFocus?.focus?.({ preventScroll: true });
       if (selection) {
         selection.removeAllRanges();
-        for (const range of ranges) selection.addRange(range);
+        for (const range of ranges) {
+          try { selection.addRange(range); } catch {}
+        }
       }
-      if (fieldSelection) previousFocus.setSelectionRange(...fieldSelection);
+      if (fieldSelection) {
+        try { previousFocus.setSelectionRange(...fieldSelection); } catch {}
+      }
     }
   }
 

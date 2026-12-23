@@ -357,13 +357,48 @@ async function creation(first, second, web) {
   assert.match(await textAt(first, choose('detail')), /会形成循环/);
   await actions(first, choose('detail'));
   assert.ok(await exists(first, '#folderShortcutPickerConfirm:disabled'));
-  await textInput(first, '#folderShortcutPickerSearch', 'Inbox');
+  const search = '#folderShortcutPickerSearch';
+  await textInput(first, search, 'zzzzzzzzzz');
+  const creates = () => rpcCalls.filter(entry => entry.channel === 'folder-shortcuts:create').length;
+  const beforeEnter = creates();
+  await key(first, 'Enter');
+  assert.equal(creates(), beforeEnter, 'an unmatched search does not submit root');
+  assert.ok(await exists(first, '#folderShortcutPicker[open]'));
+  assert.ok(await exists(first, choose('')), 'root remains available when searching');
+
+  const composed = await page(first, (search, inbox) => {
+    const field = document.querySelector(search);
+    field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    field.value = 'Inbox';
+    field.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }));
+    const beforeCommit = Boolean(document.querySelector(inbox));
+    field.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+    return [beforeCommit, Boolean(document.querySelector(inbox))];
+  }, search, choose('inbox'));
+  assert.deepEqual(composed, [false, true], 'matching waits for IME to commit');
   assert.ok(await exists(first, choose('inbox')));
   assert.ok(await exists(first, choose('')), 'root remains available when searching');
   assert.equal(await exists(first, choose('detail')), false);
-  await actions(first, choose(''));
-  await actions(first, '#folderShortcutPickerConfirm:enabled');
+  assert.deepEqual(await page(first, selector => {
+    const row = document.querySelector(selector);
+    row.click();
+    return [row === document.querySelector(selector), row.getAttribute('aria-pressed')];
+  }, choose('inbox')), [true, 'true']);
+  await key(first, 'Enter');
+  const inbox = await until('Enter creates the shortcut in the matched folder', () => recordFor(first, 'inbox', 'target'));
+  await until('picker closes after Enter', async () => !await exists(first, '#folderShortcutPicker[open]'));
+  assert.equal(await recordFor(first, null, 'target'), undefined);
+  const added = await snapshot(first);
+  const removed = await call(first, 'removeFolderShortcuts', { libraryPath, revision: added.revision, shortcutIds: [inbox.id] });
+  assert.ok(removed.ok);
+  await until('test placement removal reaches the picker window', () => page(first, revision =>
+    state.folderShortcuts.snapshot?.revision === revision, removed.revision));
+
+  await menu(first, row('target'), 'create-folder-shortcut');
+  await textInput(first, search, '根目录');
+  await key(first, 'Enter');
   const root = await until('target shortcut committed at root', () => recordFor(first, null, 'target'));
+  await until('picker closes after explicit root search', async () => !await exists(first, '#folderShortcutPicker[open]'));
   for (const client of [first, second, web]) {
     await until('root card updates without a reload', () => exists(client, `${shortcutCard(root.id)} .folder-shortcut-badge`));
   }
@@ -372,7 +407,7 @@ async function creation(first, second, web) {
   await actions(first, choose(''));
   assert.ok(await exists(first, '#folderShortcutPickerConfirm:disabled'));
   await actions(first, '#folderShortcutPickerCancel');
-  assert.equal((await snapshot(first)).revision, 1);
+  assert.equal((await snapshot(first)).revision, removed.revision + 1);
 
   await pick(first, grid(), 'add-folder-shortcut', 'alpha');
   await pick(first, grid(), 'add-folder-shortcut', 'gone');

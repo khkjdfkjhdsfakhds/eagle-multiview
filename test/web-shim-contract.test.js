@@ -140,6 +140,38 @@ test('HTTP copy runs within the menu gesture and restores the previous text sele
   assert.equal((await denied).written, false);
 });
 
+test('HTTP copy still succeeds when document ranges and the focused input change during copy', async () => {
+  const restored = [];
+  const previousFocus = {
+    selectionStart: 2, selectionEnd: 6,
+    focus() {},
+    setSelectionRange() { restored.push('input'); throw new Error('input type changed'); }
+  };
+  const detached = {};
+  const range = {};
+  const selection = {
+    rangeCount: 2,
+    getRangeAt: index => ({ cloneRange: () => index ? range : detached }),
+    removeAllRanges() {},
+    addRange(value) {
+      if (value === detached) throw new Error('range detached');
+      restored.push(value);
+    }
+  };
+  const document = {
+    activeElement: previousFocus, body: { appendChild() {} },
+    createElement: () => ({ focus() {}, select() {}, remove() {} }), execCommand: () => true
+  };
+  const window = { EagleMVFolderShortcuts: folderShortcuts, addEventListener() {}, getSelection: () => selection };
+  vm.runInNewContext(shim, {
+    window, document, navigator: {}, crypto: webcrypto, location: new URL('http://fixture.invalid'),
+    WebSocket: class {}, setTimeout: () => 0, clearTimeout() {},
+    fetch: async () => ({ json: async () => ({ ok: true }) })
+  });
+  assert.equal((await window.eagleMV.copyFolderShortcutClipboard({})).written, true);
+  assert.deepEqual(restored, [range, 'input']);
+});
+
 test('host-only channels are all real registered channels', () => {
   const registered = registeredChannels();
   for (const channel of hostOnlyChannels()) {
