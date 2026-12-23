@@ -5863,12 +5863,23 @@ function folderDropTargetId(element) {
 function shortcutDragGroupKeys(node) {
   const key = node?.dataset?.folderInstanceKey;
   if (!key) return [];
-  const groupKeys = node.matches('.folder-card')
-    ? selectedFolderCardKeys(paneById(node.closest('.content-pane')?.dataset.paneId || state.activePaneId))
-    : node.matches('.folder-row')
+  const paneId = node.closest('.content-pane')?.dataset.paneId || state.activePaneId;
+  const fromCard = node.matches('.folder-card');
+  const fromRow = node.matches('.folder-row');
+  const groupKeys = fromCard
+    ? selectedFolderCardKeys(paneById(paneId))
+    : fromRow
       ? selectedSidebarShortcutSources()
       : [];
-  return groupKeys.length > 1 && groupKeys.includes(key) ? groupKeys : [key];
+  if (groupKeys.length <= 1 || !groupKeys.includes(key)) return [key];
+  const selectedSet = new Set(groupKeys);
+  const screenOrder = fromCard
+    ? visibleFolderCardKeys(paneId).map(folderCardInstanceKey).filter(k => selectedSet.has(k))
+    : [...document.querySelectorAll('#folderTree .folder-row[data-folder-instance-key]')]
+      .map(row => row.dataset.folderInstanceKey).filter(k => selectedSet.has(k));
+  const ordered = new Set(screenOrder);
+  for (const itemKey of groupKeys) if (!ordered.has(itemKey)) ordered.add(itemKey);
+  return [...ordered];
 }
 
 function folderShortcutDragBlockReason(node) {
