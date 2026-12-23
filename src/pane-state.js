@@ -444,6 +444,112 @@
     return { selected: next, edgeId: list[start - 1].id };
   }
 
+  function selectFolderCards(orderedKeys, selectedKeys, anchorKey, targetKey, { additive = false, range = false, isLocked = () => false } = {}) {
+    const list = Array.isArray(orderedKeys) ? orderedKeys : [];
+    const current = new Set(selectedKeys || []);
+    const currentAnchor = anchorKey || null;
+    if (!targetKey) return { selected: current, anchor: currentAnchor, rejected: null, changed: false };
+    const sameSelection = next => next.size === current.size && [...next].every(key => current.has(key));
+    const fallbackAnchor = next => {
+      if (currentAnchor && next.has(currentAnchor)) return currentAnchor;
+      return list.find(key => next.has(key)) || [...next].at(-1) || null;
+    };
+    const hasLockedSelection = () => [...current].some(isLocked);
+
+    if (!additive && !range) {
+      const next = new Set([targetKey]);
+      return { selected: next, anchor: targetKey, rejected: null, changed: !sameSelection(next) || currentAnchor !== targetKey };
+    }
+
+    if (range) {
+      if (current.has(targetKey)) {
+        const next = new Set(current);
+        next.delete(targetKey);
+        return { selected: next, anchor: fallbackAnchor(next), rejected: null, changed: true };
+      }
+      if (isLocked(targetKey) || hasLockedSelection()) {
+        return { selected: current, anchor: currentAnchor, rejected: 'locked', changed: false };
+      }
+      if (!current.size) {
+        return { selected: new Set([targetKey]), anchor: targetKey, rejected: null, changed: true };
+      }
+      const targetIndex = list.indexOf(targetKey);
+      if (targetIndex < 0) return { selected: current, anchor: currentAnchor, rejected: null, changed: false };
+      let anchorIndex = currentAnchor ? list.indexOf(currentAnchor) : -1;
+      if (anchorIndex < 0) anchorIndex = list.findIndex(key => current.has(key));
+      if (anchorIndex < 0) anchorIndex = targetIndex;
+      const next = new Set(current);
+      for (let index = Math.min(anchorIndex, targetIndex); index <= Math.max(anchorIndex, targetIndex); index += 1) {
+        const key = list[index];
+        if (key && !isLocked(key)) next.add(key);
+      }
+      const nextAnchor = list[anchorIndex] || currentAnchor || targetKey;
+      return { selected: next, anchor: nextAnchor, rejected: null, changed: !sameSelection(next) };
+    }
+
+    if (current.has(targetKey)) {
+      const next = new Set(current);
+      next.delete(targetKey);
+      return { selected: next, anchor: fallbackAnchor(next), rejected: null, changed: true };
+    }
+    if (isLocked(targetKey) || hasLockedSelection()) {
+      return { selected: current, anchor: currentAnchor, rejected: 'locked', changed: false };
+    }
+    const next = new Set(current);
+    next.add(targetKey);
+    return { selected: next, anchor: targetKey, rejected: null, changed: true };
+  }
+
+  function classifyFolderSelection(keys, { shortcutIdOf, realFolderIdOf } = {}) {
+    const list = [];
+    const seenKeys = new Set();
+    const realIds = [];
+    const seenReal = new Set();
+    const shortcutIds = [];
+    const seenShortcuts = new Set();
+    for (const key of keys || []) {
+      if (!key || seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      list.push(key);
+      const shortcutId = shortcutIdOf?.(key);
+      if (shortcutId) {
+        if (!seenShortcuts.has(shortcutId)) {
+          seenShortcuts.add(shortcutId);
+          shortcutIds.push(shortcutId);
+        }
+        continue;
+      }
+      const realId = realFolderIdOf?.(key);
+      if (realId && !seenReal.has(realId)) {
+        seenReal.add(realId);
+        realIds.push(realId);
+      }
+    }
+    const hasReal = realIds.length > 0;
+    const hasShortcuts = shortcutIds.length > 0;
+    const kind = !list.length ? 'empty'
+      : hasReal && hasShortcuts ? 'mixed'
+      : hasShortcuts ? 'shortcut'
+      : hasReal ? 'real'
+      : 'empty';
+    return { keys: list, realIds, shortcutIds, hasReal, hasShortcuts, kind };
+  }
+
+  function pruneFolderCardSelection(selectedKeys, anchorKey, visibleKeySet) {
+    const visible = visibleKeySet instanceof Set ? visibleKeySet : new Set(visibleKeySet || []);
+    const selected = new Set();
+    let changed = false;
+    for (const key of selectedKeys || []) {
+      if (visible.has(key)) selected.add(key);
+      else changed = true;
+    }
+    const anchor = anchorKey && selected.has(anchorKey)
+      ? anchorKey
+      : (selected.size ? [...selected][0] : null);
+    if (anchor !== (anchorKey || null)) changed = true;
+    return { selected, anchor, changed };
+  }
+
   function defaultSplitRatios(layout) {
     switch (layout) {
       case 'vertical2':
@@ -579,6 +685,9 @@
     normalizeRange,
     extendSelection,
     stepSelection,
+    selectFolderCards,
+    classifyFolderSelection,
+    pruneFolderCardSelection,
     defaultSortDir,
     effectiveSortDir,
     compareBySort,

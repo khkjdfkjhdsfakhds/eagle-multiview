@@ -70,6 +70,9 @@ const {
   filterCount: queryFilterCount,
   extendSelection,
   stepSelection,
+  selectFolderCards,
+  classifyFolderSelection,
+  pruneFolderCardSelection,
   normalizeRange: normalizeQueryRange,
   effectiveSortDir,
   compareBySort: compareItemsBySort,
@@ -308,6 +311,8 @@ const state = {
   currentView: { kind: 'root' },
   history: [],
   historyIndex: -1,
+  selectedFolderCards: new Set(),
+  folderCardAnchor: null,
   selectedFolderCard: null,
   dragDepth: 0,
   draggingItemIds: null,
@@ -464,7 +469,7 @@ function paneCreationOrder(id) {
 
 const paneStateKeys = [
   'items', 'itemMap', 'total', 'totalCount', 'estimatedTotal', 'offset', 'nextOffset', 'hasMore', 'loading', 'refreshToken', 'errorMessage', 'selected', 'selectedBase', 'selectionAnchor',
-  'sort', 'sortDir', 'randomSeed', 'viewMode', 'viewTitle', 'currentView', 'history', 'historyIndex', 'selectedFolderCard', 'dragDepth', 'scrollTop', 'query', 'sortCascade',
+  'sort', 'sortDir', 'randomSeed', 'viewMode', 'viewTitle', 'currentView', 'history', 'historyIndex', 'selectedFolderCards', 'folderCardAnchor', 'selectedFolderCard', 'dragDepth', 'scrollTop', 'query', 'sortCascade',
   'viewMemory', 'restoreScroll', 'filterLock',
   'previewId', 'previewZoom', 'previewView', 'previewToken', 'textSession', 'textSaving', 'slideshow'
 ];
@@ -557,6 +562,17 @@ function createPaneState(id, source = state, { inheritCurrentViewOnly = false } 
   const currentView = structuredClone(source.currentView || { kind: 'root' });
   const fresh = Boolean(inheritCurrentViewOnly);
   const initialItems = fresh ? [] : (source.items ? [...source.items] : []);
+  const initialFolderCards = fresh
+    ? []
+    : source.selectedFolderCards?.size
+      ? [...source.selectedFolderCards]
+      : source.selectedFolderCard
+        ? [source.selectedFolderCard]
+        : [];
+  const normalizedFolderCards = new Set(initialFolderCards.map(normalizeFolderCardSelection).filter(Boolean));
+  const initialFolderCardAnchor = fresh
+    ? null
+    : normalizeFolderCardSelection(source.folderCardAnchor) || (normalizedFolderCards.size ? [...normalizedFolderCards][0] : null);
   const pane = {
     id,
     creationOrder: paneCreationOrder(id),
@@ -588,7 +604,8 @@ function createPaneState(id, source = state, { inheritCurrentViewOnly = false } 
     currentView,
     history: fresh ? [] : [...(source.history || [])],
     historyIndex: fresh ? -1 : (Number.isInteger(source.historyIndex) ? source.historyIndex : -1),
-    selectedFolderCard: fresh ? null : normalizeFolderCardSelection(source.selectedFolderCard),
+    selectedFolderCards: normalizedFolderCards,
+    folderCardAnchor: initialFolderCardAnchor,
     dragDepth: 0,
     draggingItemIds: null,
     scrollTop: fresh ? 0 : (Number(source.scrollTop) || 0),
@@ -615,6 +632,23 @@ function createPaneState(id, source = state, { inheritCurrentViewOnly = false } 
     pane.randomSeed = nextRandomSeed();
     pane.viewMemory = new Map();
   }
+  Object.defineProperty(pane, 'selectedFolderCard', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      return this.selectedFolderCards.size === 1 ? [...this.selectedFolderCards][0] : null;
+    },
+    set(value) {
+      this.selectedFolderCards.clear();
+      const normalized = normalizeFolderCardSelection(value);
+      if (normalized) {
+        this.selectedFolderCards.add(normalized);
+        this.folderCardAnchor = normalized;
+      } else {
+        this.folderCardAnchor = null;
+      }
+    }
+  });
   return pane;
 }
 state.panes = [createPaneState('pane-1')];
@@ -3251,9 +3285,8 @@ function togglePanel(panel) {
 function updateCardSelectionStyles() {
   const root = paneRoot();
   if (!root) return;
-  const selectedFolderKey = folderCardInstanceKey(state.selectedFolderCard);
   for (const card of root.querySelectorAll('#itemGrid .folder-card')) {
-    card.classList.toggle('selected', card.dataset.folderInstanceKey === selectedFolderKey);
+    card.classList.toggle('selected', isFolderCardSelected(card.dataset.folderInstanceKey));
   }
   for (const card of root.querySelectorAll('#itemGrid .item-card')) {
     card.classList.toggle('selected', state.selected.has(card.dataset.id));
@@ -3262,7 +3295,7 @@ function updateCardSelectionStyles() {
 
 function selectAllItems() {
   if (!confirmDiscardChanges()) return false;
-  state.selectedFolderCard = null;
+  clearFolderCardSelection();
   state.selected = new Set(state.items.map(item => item.id));
   updateCardSelectionStyles();
   renderInspector();
@@ -3359,24 +3392,77 @@ async function selectRestOfView(pane) {
 function clearSelection() {
   if (!confirmDiscardChanges()) return false;
   state.selected.clear();
-  state.selectedFolderCard = null;
+  clearFolderCardSelection();
   updateCardSelectionStyles();
   renderInspector();
   if (isCompactLayout()) closeDrawers();
   return true;
 }
 
-function selectFolderCard(key) {
-  if (!confirmDiscardChanges()) return false;
-  const selected = normalizeFolderCardSelection(key);
-  state.selectedFolderCard = selected;
+function selectedFolderCardKeys(pane = activePane()) {
+  if (!pane) return [];
+  const cards = pane.selectedFolderCards;
+  if (cards?.size) return [...cards].map(folderCardInstanceKey).filter(Boolean);
+  return pane.selectedFolderCard ? [folderCardInstanceKey(pane.selectedFolderCard)] : [];
+}
+
+function hasSelectedFolderCards(pane = activePane()) {
+  return Boolean(pane?.selectedFolderCards?.size || pane?.selectedFolderCard);
+}
+
+function clearFolderCardSelection(pane = activePane()) {
+  if (!pane) return;
+  pane.selectedFolderCards?.clear();
+  if ('folderCardAnchor' in pane) pane.folderCardAnchor = null;
+  if (!pane.selectedFolderCards) pane.selectedFolderCard = null;
+}
+
+function isFolderCardSelected(instanceKey, pane = activePane()) {
+  if (!instanceKey || !pane) return false;
+  const normalized = normalizeFolderCardSelection(instanceKey);
+  if (pane.selectedFolderCards) return pane.selectedFolderCards.has(normalized);
+  return folderCardInstanceKey(pane.selectedFolderCard) === instanceKey;
+}
+
+function visibleFolderCardKeys(paneId = state.activePaneId) {
+  return withActivePane(paneId, () => visibleFolderCards().map(entry => normalizeFolderCardSelection(entry.key)).filter(Boolean));
+}
+
+function isFolderCardLocked(key) {
+  const realId = realFolderIdForCard(key);
+  if (!realId) return false;
+  return Boolean(folderShortcutModel().canonical.get(realId)?.locked || findFolder(state.library?.folders, realId)?.password);
+}
+
+function selectFolderCard(key, additive = false, range = false) {
+  const targetKey = normalizeFolderCardSelection(key);
+  if (!targetKey) return false;
+  if (!additive && !range && state.selectedFolderCards.size === 1 && state.selectedFolderCards.has(targetKey) && !state.selected.size) {
+    return true;
+  }
+  const ordered = visibleFolderCardKeys();
+  const result = selectFolderCards(ordered, state.selectedFolderCards, state.folderCardAnchor, targetKey, {
+    additive,
+    range,
+    isLocked: isFolderCardLocked
+  });
+  if (result.rejected === 'locked') {
+    toast('该文件夹已加密，MultiView 无法解锁（Eagle API 限制）', 3600);
+    return false;
+  }
+  if ((result.changed || state.selected.size) && !confirmDiscardChanges()) return false;
+  state.selectedFolderCards = result.selected;
+  state.folderCardAnchor = result.anchor;
   state.selected.clear();
   updateCardSelectionStyles();
   renderInspector();
   const paneId = state.activePaneId;
+  const focusKey = result.selected.has(targetKey)
+    ? folderCardInstanceKey(targetKey)
+    : folderCardInstanceKey(result.anchor || [...result.selected].at(-1));
   requestAnimationFrame(() => {
-    if (selected && state.activePaneId === paneId && state.selectedFolderCard === selected) {
-      paneQuery(paneId, `.folder-card[data-folder-instance-key="${CSS.escape(folderCardInstanceKey(state.selectedFolderCard))}"]`)?.focus();
+    if (focusKey && state.activePaneId === paneId && isFolderCardSelected(focusKey)) {
+      paneQuery(paneId, `.folder-card[data-folder-instance-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
     }
   });
   return true;
@@ -3389,7 +3475,11 @@ function focusSelectedCard() {
   if (focusedCard && root?.contains(focusedCard) && state.selected.size > 1 && focusedId && state.selected.has(focusedId)) {
     return focusedCard;
   }
-  const selectedFolderKey = folderCardInstanceKey(state.selectedFolderCard);
+  const focusedFolderKey = focusedCard?.classList?.contains('folder-card') && focusedCard.dataset.folderInstanceKey;
+  if (focusedCard && root?.contains(focusedCard) && focusedFolderKey && isFolderCardSelected(focusedFolderKey)) {
+    return focusedCard;
+  }
+  const selectedFolderKey = selectedFolderCardKeys().at(-1);
   const selectedFolder = selectedFolderKey && root?.querySelector(`.folder-card[data-folder-instance-key="${CSS.escape(selectedFolderKey)}"]`);
   const selectedItemId = state.selected.size === 1 ? [...state.selected][0] : null;
   const selectedItem = selectedItemId && root?.querySelector(`.item-card[data-id="${CSS.escape(selectedItemId)}"]`);
@@ -3483,7 +3573,7 @@ function selectedCardBox(paneId = state.activePaneId) {
     if (card.classList.contains('folder-card')) return gridCardBoxes(paneId).find(box => box.kind === 'folder' && box.id === card.dataset.folderInstanceKey) || null;
     return itemCardBox(paneId, card.dataset.id);
   }
-  if (state.selectedFolderCard || state.selected.size !== 1) return null;
+  if (hasSelectedFolderCards(paneById(paneId)) || state.selected.size !== 1) return null;
   return itemCardBox(paneId, [...state.selected][0]);
 }
 
@@ -3511,7 +3601,7 @@ function recycledInEagle(paneId, box) {
 function stepSelectionByKey(direction) {
   if (!state.selected.size || !confirmDiscardChanges()) return false;
   const { selected, edgeId } = stepSelection(sortedItems(), state.selected, state.selectionAnchor, direction);
-  state.selectedFolderCard = null;
+  clearFolderCardSelection();
   state.selected = selected;
   updateCardSelectionStyles();
   renderInspector();
@@ -3620,7 +3710,10 @@ function folderCardMarkup(folder, { path = false, entry } = {}) {
     ? folderShortcutModel().resolveTrail(entry.view).entries.map(segment => segment.folder?.name)
     : findFolderPath(state.library?.folders, folder.id).map(segment => segment.name)).join(' / ') : '';
   const key = entry?.key || folderInstanceKey(folder.id);
-  return `<article class="folder-card ${folderCardInstanceKey(state.selectedFolderCard) === key ? 'selected' : ''}" data-open-folder="${escapeHTML(folder.id)}" data-folder-id="${escapeHTML(folder.id)}" data-folder-node-id="${escapeHTML(folder.id)}" data-folder-instance-key="${escapeHTML(key)}"${folderTrailAttribute(entry?.view)} draggable="true" tabindex="0"${where ? ` title="${escapeHTML(where)}"` : ''}>
+  const selected = state.selectedFolderCards?.size
+    ? state.selectedFolderCards.has(key) || (key.startsWith('folder:') && state.selectedFolderCards.has(key.slice(7)))
+    : folderCardInstanceKey(state.selectedFolderCard) === key;
+  return `<article class="folder-card ${selected ? 'selected' : ''}" data-open-folder="${escapeHTML(folder.id)}" data-folder-id="${escapeHTML(folder.id)}" data-folder-node-id="${escapeHTML(folder.id)}" data-folder-instance-key="${escapeHTML(key)}"${folderTrailAttribute(entry?.view)} draggable="true" tabindex="0"${where ? ` title="${escapeHTML(where)}"` : ''}>
     <div class="folder-thumbnail">
       <span class="folder-sheet folder-sheet-back" aria-hidden="true"></span>
       <span class="folder-sheet folder-sheet-middle" aria-hidden="true"></span>
@@ -3672,7 +3765,10 @@ function folderShortcutCardMarkup({ shortcut: record, key, view }, searched = fa
   const { target, active, name, reason, title } = shortcutPresentation(record);
   const placement = searched && view ? folderShortcutModel().resolveTrail(view).entries.map(entry => entry.folder.name).join(' / ') : '';
   const label = placement ? `${placement} · ${title}` : title;
-  return `<article class="folder-card ${folderCardInstanceKey(state.selectedFolderCard) === key ? 'selected' : ''} ${active ? '' : 'folder-shortcut-unavailable'}" data-open-folder="${escapeHTML(key)}" ${shortcutAttributes(record, key, label)}${folderTrailAttribute(view)} draggable="${Boolean(active)}" tabindex="0" aria-label="${escapeHTML(label)}">
+  const selected = state.selectedFolderCards?.size
+    ? state.selectedFolderCards.has(key) || (key.startsWith('folder:') && state.selectedFolderCards.has(key.slice(7)))
+    : folderCardInstanceKey(state.selectedFolderCard) === key;
+  return `<article class="folder-card ${selected ? 'selected' : ''} ${active ? '' : 'folder-shortcut-unavailable'}" data-open-folder="${escapeHTML(key)}" ${shortcutAttributes(record, key, label)}${folderTrailAttribute(view)} draggable="${Boolean(active)}" tabindex="0" aria-label="${escapeHTML(label)}">
     <div class="folder-thumbnail">
       <span class="folder-sheet folder-sheet-back" aria-hidden="true"></span>
       <span class="folder-sheet folder-sheet-middle" aria-hidden="true"></span>
@@ -4448,10 +4544,14 @@ function renderGrid({ preserveScroll = true } = {}) {
   // so it shows every loaded item (perf item 13).
   const items = state.sort === 'manual' && !virtualGridEnabled ? orderedItems.slice(0, activePane()?.manualRenderLimit || SORT_FETCH_CAP) : orderedItems;
   const folders = visibleFolderCards();
-  const selectedFolderKey = folderCardInstanceKey(state.selectedFolderCard);
-  if (shortcutIdForCard(selectedFolderKey) && !folders.some(entry => entry.key === selectedFolderKey)) {
-    state.selectedFolderCard = null;
-    if (!renderingBackgroundPane() && !state.selected.size) renderInspector();
+  if (hasSelectedFolderCards()) {
+    const visibleKeys = subfoldersCollapsed ? new Set() : new Set(folders.map(entry => normalizeFolderCardSelection(entry.key)).filter(Boolean));
+    const pruned = pruneFolderCardSelection(state.selectedFolderCards, state.folderCardAnchor, visibleKeys);
+    if (pruned.changed) {
+      state.selectedFolderCards = pruned.selected;
+      state.folderCardAnchor = pruned.anchor;
+      if (!renderingBackgroundPane() && !state.selected.size) renderInspector();
+    }
   }
   const folderCount = folders.length;
   const emptyState = $('#emptyState');
@@ -4950,8 +5050,8 @@ function renderSubfolderSections() {
   let inspectorChanged = false;
   for (const pane of state.panes) {
     // A folded card cannot stay selected.
-    if (subfoldersCollapsed && pane.selectedFolderCard) {
-      pane.selectedFolderCard = null;
+    if (subfoldersCollapsed && hasSelectedFolderCards(pane)) {
+      clearFolderCardSelection(pane);
       if (pane.id === state.activePaneId) inspectorChanged = true;
     }
     withActivePane(pane.id, () => renderGrid({ preserveScroll: true }));
@@ -6156,10 +6256,10 @@ const scheduleRefresh = debounce(() => refreshAllPanes({ reset: true, preserveSc
 function itemById(id) { return state.items.find(item => item.id === id); }
 
 function selectItem(id, additive = false, range = false) {
-  const staysOnSameItem = !additive && !range && state.selected.size === 1 && state.selected.has(id);
+  const staysOnSameItem = !additive && !range && state.selected.size === 1 && state.selected.has(id) && !hasSelectedFolderCards();
   if (staysOnSameItem) return true;
   if (!staysOnSameItem && !confirmDiscardChanges()) return false;
-  state.selectedFolderCard = null;
+  clearFolderCardSelection();
   // Eagle's rules (P6-03): ⇧-click on a selected item drops it; on another
   // item it adds the run from the anchor and keeps the rest; ⌘-click toggles,
   // and a plain or adding ⌘-click becomes the new anchor.
@@ -6507,9 +6607,29 @@ function renderSelectionBar() {
   // The preview has its own caption and controls, and a swipe there moves
   // past the selected item, so the strip steps aside until it closes.
   const visible = isCompactLayout() && count > 0 && !state.previewId;
-  bar.classList.toggle('hidden', !visible);
-  document.body.classList.toggle('selection-bar-open', visible);
-  if (!visible) return;
+  const folderKeys = count ? [] : selectedFolderCardKeys();
+  const showFolders = isCompactLayout() && folderKeys.length > 0 && !state.previewId;
+  const barVisible = visible || showFolders;
+  bar.classList.toggle('hidden', !barVisible);
+  document.body.classList.toggle('selection-bar-open', barVisible);
+  if (!barVisible) return;
+  if (showFolders) {
+    const classification = classifyFolderSelection(folderKeys, {
+      shortcutIdOf: shortcutIdForCard,
+      realFolderIdOf: realFolderIdForCard
+    });
+    const singleId = folderKeys.length === 1 ? (classification.realIds[0]
+      || (classification.shortcutIds[0] && shortcutRecord(classification.shortcutIds[0])?.targetFolderId)) : null;
+    const singleFolder = singleId ? findFolder(state.library?.folders, singleId) : null;
+    $('#selectionBarTitle').textContent = folderKeys.length === 1
+      ? (singleFolder?.name || '文件夹快捷方式')
+      : classification.kind === 'shortcut'
+        ? `已选 ${classification.shortcutIds.length.toLocaleString()} 个快捷方式`
+        : `已选 ${folderKeys.length.toLocaleString()} 个文件夹`;
+    $('#selectionBarMeta').textContent = folderKeys.length === 1 ? '再点一次进入 · 长按打开菜单' : '长按或拖动可批量操作';
+    $('#selectionBarPreview').classList.add('hidden');
+    return;
+  }
   const single = count === 1 ? itemById([...state.selected][0]) : null;
   $('#selectionBarTitle').textContent = single ? `${single.name}.${single.ext}` : `已选 ${count.toLocaleString()} 个素材`;
   $('#selectionBarMeta').textContent = single
@@ -8513,7 +8633,7 @@ function followPreviewInGrid(id, ownsResult) {
   const pane = activePane();
   // Touch preview starts without a selection; keep its tap-to-preview mode.
   if (state.selected.size && (state.selected.size !== 1 || !state.selected.has(id))) {
-    state.selectedFolderCard = null;
+    clearFolderCardSelection();
     state.selected = new Set([id]);
     if (state.sort === 'manual' && !virtualGridEnabled) {
       const index = sortedItems().findIndex(item => item.id === id);
@@ -8705,7 +8825,7 @@ function closePreview({ commitSelection = true, skipDiscard = false, syncBroadca
     // preview was entered with a selection, so the item swiped to last is
     // what stays selected (and what the next touch tap reopens).
     if (commitSelection && state.selected.size) {
-      state.selectedFolderCard = null;
+      clearFolderCardSelection();
       state.selected = new Set([finalId]);
       updateCardSelectionStyles();
       renderInspector();
@@ -9151,7 +9271,7 @@ function navigate(view, { record = true, refreshView = true, skipDiscard = false
   // Leaving this pane's folder is local navigation, not a preview-close gesture.
   closePreview({ commitSelection: false, skipDiscard: true, syncBroadcast: false });
   state.selected.clear();
-  state.selectedFolderCard = null;
+  clearFolderCardSelection();
   const restoring = Boolean(state.restoreScroll);
   if (changed) {
     state.items = [];
@@ -9336,10 +9456,10 @@ function closeTopTransientSurface({ selection = true } = {}) {
   // does not close the app with the selection still up. A preview on top is
   // closed by the preview step instead. The desktop app keeps Eagle's
   // behaviour of back moving through history.
-  if (selection && isWebClient && state.historyIndex <= 0 && (state.selected.size || state.selectedFolderCard) && $('#previewModal').classList.contains('hidden')) {
+  if (selection && isWebClient && state.historyIndex <= 0 && (state.selected.size || hasSelectedFolderCards()) && $('#previewModal').classList.contains('hidden')) {
     if (!confirmDiscardChanges()) return { status: BACK_STATUS.BLOCKED, action: BACK_ACTION.TRANSIENT, reason: 'unsaved-edit' };
     state.selected.clear();
-    state.selectedFolderCard = null;
+    clearFolderCardSelection();
     updateCardSelectionStyles();
     renderInspector();
     return { status: BACK_STATUS.HANDLED, action: BACK_ACTION.TRANSIENT, reason: 'selection' };
@@ -9404,7 +9524,7 @@ function hasBackTarget() {
   if (activeMarquee?.started || document.querySelector('dialog[open], .sort-popover:not(.hidden), .tag-suggestion-popover:not(.hidden)')) return true;
   const surfaces = ['#folderDialog', '#webAccessDialog', '#trashDialog', '#duplicateDialog', '#contextMenu', '#tagColorManager', '#filterPopover', '#paneLayoutPopover', '#libraryPopover', '#previewModal'];
   if (surfaces.some(selector => $(selector) && !$(selector).classList.contains('hidden'))) return true;
-  return Boolean(state.openDrawer || state.selected.size || state.selectedFolderCard || state.historyIndex > 0);
+  return Boolean(state.openDrawer || state.selected.size || hasSelectedFolderCards() || state.historyIndex > 0);
 }
 
 function syncBrowserBackGuard() {
@@ -11143,7 +11263,7 @@ async function openItemLocation(id, folderId = null, { paneId = state.activePane
   }
 
   if (itemIndex !== -1) {
-    pane.selectedFolderCard = null;
+    clearFolderCardSelection(pane);
     pane.selected = new Set([id]);
     withActivePane(pane.id, () => {
       if (pane.sort === 'manual' && !virtualGridEnabled) {
@@ -12688,7 +12808,7 @@ async function revealCreatedDocument({ paneId, viewKey, libraryPath, id, type })
   if (state.activePaneId !== paneId || descriptorKey(pane.currentView) !== viewKey) return false;
   const item = pane.items.find(candidate => candidate.id === id);
   if (!item) return false;
-  pane.selectedFolderCard = null;
+  clearFolderCardSelection(pane);
   pane.selected = new Set([id]);
   updateCardSelectionStyles();
   renderInspector();
@@ -13028,7 +13148,12 @@ async function removeFolderById(folderId, { selectNext = false, paneId = state.a
     }
     if (!result?.ok) throw new Error('删除未完成');
     for (const pane of state.panes) {
-      if (removed.has(realFolderIdForCard(pane.selectedFolderCard))) pane.selectedFolderCard = null;
+      for (const cardKey of [...(pane.selectedFolderCards || [])]) {
+        if (removed.has(realFolderIdForCard(cardKey))) pane.selectedFolderCards.delete(cardKey);
+      }
+      if (pane.folderCardAnchor && !pane.selectedFolderCards?.has(pane.folderCardAnchor)) {
+        pane.folderCardAnchor = [...(pane.selectedFolderCards || [])][0] || null;
+      }
       if (!pane.currentView.shortcutTrail && !shortcutPanes.has(pane)
         && (showing(pane) || (selectNext && pane.id === paneId))) {
         withActivePane(pane.id, () => navigate(target, { skipDiscard: true }) !== false
@@ -13221,11 +13346,74 @@ const categoryStatsCache = new Map();
 
 function categoryTarget() {
   const pane = paneById(state.activePaneId);
-  const card = Boolean(state.selectedFolderCard);
-  const shortcutId = shortcutIdForCard(state.selectedFolderCard);
+  const cardKeys = selectedFolderCardKeys(pane);
+  const card = cardKeys.length > 0;
+  if (!pane || !state.library) return null;
+  if (cardKeys.length > 1) {
+    const model = folderShortcutModel();
+    const { realIds, shortcutIds, kind } = classifyFolderSelection(cardKeys, {
+      shortcutIdOf: shortcutIdForCard,
+      realFolderIdOf: realFolderIdForCard
+    });
+    const resolvedIds = [];
+    const seenIds = new Set();
+    let anyLocked = false;
+    let allBroken = true;
+    for (const key of cardKeys) {
+      const shortcutId = shortcutIdForCard(key);
+      if (shortcutId) {
+        const st = model.status.get(shortcutId);
+        if (st?.ok) {
+          allBroken = false;
+          const record = shortcutRecord(shortcutId);
+          if (record?.targetFolderId && !seenIds.has(record.targetFolderId)) {
+            seenIds.add(record.targetFolderId);
+            resolvedIds.push(record.targetFolderId);
+          }
+        } else if (st?.kind === 'locked') {
+          anyLocked = true;
+          allBroken = false;
+        }
+      } else {
+        const realId = realFolderIdForCard(key);
+        const folder = realId && findFolder(state.library.folders, realId);
+        if (folder) {
+          allBroken = false;
+          if (folder.password) anyLocked = true;
+          else if (!seenIds.has(folder.id)) {
+            seenIds.add(folder.id);
+            resolvedIds.push(folder.id);
+          }
+        }
+      }
+    }
+    const label = kind === 'shortcut'
+      ? `已选定 ${shortcutIds.length} 个快捷方式`
+      : kind === 'mixed'
+        ? `已选定 ${cardKeys.length} 个文件夹（含快捷方式）`
+        : `已选定 ${realIds.length} 个文件夹`;
+    const mergedView = resolvedIds.length
+      ? { kind: 'folder', id: resolvedIds[0], ...(resolvedIds.length > 1 && { selectedFolderIds: resolvedIds }) }
+      : null;
+    return {
+      key: `${state.library.path}|cards:${cardKeys.join(',')}`,
+      view: mergedView,
+      folder: null,
+      card: true,
+      multiCard: true,
+      multiCount: cardKeys.length,
+      name: label,
+      locked: anyLocked && !resolvedIds.length,
+      broken: allBroken && !resolvedIds.length,
+      editable: false,
+      query: mergedView ? paneItemQuery({ ...pane, query: createQuery() }, mergedView, '') : null
+    };
+  }
+  const singleCardKey = cardKeys[0] || null;
+  const shortcutId = shortcutIdForCard(singleCardKey);
   const shortcutTarget = shortcutId && folderShortcutModel().status.get(shortcutId)?.ok ? shortcutRecord(shortcutId) : null;
-  const view = card ? { kind: 'folder', id: shortcutTarget?.targetFolderId || realFolderIdForCard(state.selectedFolderCard) } : state.currentView;
-  if (!pane || !state.library || !view || ['tags', 'recent'].includes(view.kind)) return null;
+  const view = singleCardKey ? { kind: 'folder', id: shortcutTarget?.targetFolderId || realFolderIdForCard(singleCardKey) } : state.currentView;
+  if (!view || ['tags', 'recent'].includes(view.kind)) return null;
   // Several selected folders describe the selection, not its first folder.
   const folder = view.kind === 'folder' && !viewFolderSelection(view) ? findFolder(state.library.folders, view.id) : null;
   if (view.kind === 'folder' && !folder && !viewFolderSelection(view)) return null;
@@ -13284,16 +13472,19 @@ function renderCategoryInspector() {
   const stats = categoryStats(target);
   const filtered = queryFiltersActive(state.query) || String(state.query.search || '').trim();
   const count = stats && stats !== 'pending' ? stats.count
-    : target.card ? Number(target.folder.imageCount) || 0
-      : !filtered && !state.estimatedTotal ? state.total : null;
+    : target.card && target.folder ? Number(target.folder.imageCount) || 0
+      : !target.card && !filtered && !state.estimatedTotal ? state.total : null;
   const size = stats === 'pending' ? '计算中…' : stats ? formatBytes(stats.size) : '—';
-  const rows = target.locked ? [['状态', '已加密']] : [
-    ['文件数', Number.isFinite(count) ? count.toLocaleString() : '—'],
-    ['占用空间', size],
-    ...(target.folder?.modificationTime ? [['添加日期', formatDateTime(target.folder.modificationTime)]] : [])
-  ];
+  const rows = target.locked ? [['状态', '已加密']]
+    : target.broken ? [['状态', '已失效']]
+    : [
+      ...(target.multiCard ? [['已选数量', target.multiCount.toLocaleString()]] : []),
+      ['文件数', Number.isFinite(count) ? count.toLocaleString() : '—'],
+      ['占用空间', size],
+      ...(target.folder?.modificationTime ? [['添加日期', formatDateTime(target.folder.modificationTime)]] : [])
+    ];
   $('#categoryMeta').innerHTML = rows.map(([label, value]) => `<span title="${escapeHTML(value)}"><em>${label}</em>${escapeHTML(value)}</span>`).join('');
-  $('#categoryHint').textContent = target.card ? '双击或按 Return 进入' : '';
+  $('#categoryHint').textContent = target.multiCard ? '右键或拖动可批量操作' : target.card ? '双击或按 Return 进入' : '';
   return true;
 }
 
@@ -14352,7 +14543,8 @@ function cancelMarquee({ restoreSelection = false } = {}) {
   if (!session.started) return;
   if (restoreSelection) {
     state.selected = new Set(session.base);
-    state.selectedFolderCard = session.baseFolderCard;
+    state.selectedFolderCards = new Set(session.baseFolderCards);
+    state.folderCardAnchor = session.baseFolderCardAnchor;
     updateCardSelectionStyles();
   }
   renderInspector();
@@ -14413,7 +14605,7 @@ function bindMarqueeSelection(paneId, scroller) {
     const next = marqueeCombineSelection(session.base, marqueeHitIds(rect, cardRects(rect)), session.additive);
     if (marqueeSameSelection(next, state.selected)) return;
     state.selected = next;
-    state.selectedFolderCard = null;
+    clearFolderCardSelection();
     updateCardSelectionStyles();
     if (!session.inspectorTimer) {
       session.inspectorTimer = setTimeout(() => {
@@ -14456,7 +14648,8 @@ function bindMarqueeSelection(paneId, scroller) {
       startClientY: event.clientY,
       origin: contentPoint(event),
       base: new Set(state.selected),
-      baseFolderCard: normalizeFolderCardSelection(state.selectedFolderCard),
+      baseFolderCards: new Set(state.selectedFolderCards),
+      baseFolderCardAnchor: state.folderCardAnchor,
       additive: event.metaKey || event.ctrlKey || event.shiftKey,
       started: false,
       rectEl: null,
@@ -14492,9 +14685,9 @@ function bindMarqueeSelection(paneId, scroller) {
     const additive = session.additive;
     cancelMarquee();
     // Eagle clears the selection on a plain blank click; modifier clicks keep it.
-    if (wasClick && !additive && (state.selected.size || state.selectedFolderCard)) {
+    if (wasClick && !additive && (state.selected.size || hasSelectedFolderCards())) {
       state.selected.clear();
-      state.selectedFolderCard = null;
+      clearFolderCardSelection();
       updateCardSelectionStyles();
       renderInspector();
     }
@@ -14878,7 +15071,7 @@ function bindPaneEvents(paneId) {
     if (folder) {
       const key = folder.dataset.folderInstanceKey;
       if (touch && folderCardInstanceKey(state.selectedFolderCard) === key && !state.selected.size) { enterFolderFromGrid(key); return; }
-      selectFolderCard(key);
+      selectFolderCard(key, touch ? false : (event.metaKey || event.ctrlKey), touch ? false : event.shiftKey);
       return;
     }
     const card = event.target.closest('.item-card');
@@ -14903,7 +15096,7 @@ function bindPaneEvents(paneId) {
   query('#gridScroller').addEventListener('click', event => {
     if (!isTouchEvent(event) || Date.now() < suppressTouchClickUntil) return;
     if (event.target.closest('.item-card, .folder-card, button, input, select, textarea, a, [data-tag-action]')) return;
-    if (!(state.selected.size || state.selectedFolderCard)) return;
+    if (!(state.selected.size || hasSelectedFolderCards())) return;
     clearSelection();
   });
   // Long-press: first use selects (entering multi-select), later ones open
@@ -14934,7 +15127,10 @@ function bindPaneEvents(paneId) {
     const groupRow = event.target.closest('[data-tm-group]');
     if (groupRow) { executeTagManagerAction('rename-group', { groupId: groupRow.dataset.tmGroup }).catch(error => toast(`标签操作失败：${error.message}`, 4200)); return; }
     const folder = event.target.closest('.folder-card');
-    if (folder) { enterFolderFromGrid(folder.dataset.folderInstanceKey); return; }
+    if (folder) {
+      if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) enterFolderFromGrid(folder.dataset.folderInstanceKey);
+      return;
+    }
     const card = event.target.closest('.item-card');
     if (card) {
       openPreview(card.dataset.id);
@@ -16623,6 +16819,7 @@ function bindEvents() {
     if (!editable && !previewOpen && focusedShortcut?.matches('.folder-card') && event.key === 'Enter'
       && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
       event.preventDefault();
+      if (state.selectedFolderCards.size > 1) return;
       const paneId = focusedShortcut.closest('.content-pane').dataset.paneId;
       if (activatePane(paneId)) enterFolderFromGrid(focusedShortcut.dataset.folderInstanceKey);
       return;
@@ -16663,13 +16860,13 @@ function bindEvents() {
         field.blur();
         return;
       }
-      if (!editable && (state.selected.size || state.selectedFolderCard)) {
+      if (!editable && (state.selected.size || hasSelectedFolderCards())) {
         // Consumed even when the discard prompt declines: an unconsumed Esc
         // becomes system Back in the Android shell and would also navigate.
         event.preventDefault();
         if (confirmDiscardChanges()) {
           state.selected.clear();
-          state.selectedFolderCard = null;
+          clearFolderCardSelection();
           updateCardSelectionStyles();
           renderInspector();
         }
@@ -17496,7 +17693,7 @@ function renderReconciledLibraryPanes() {
   // Do not redraw an item inspector during an unrelated folder update: that
   // would discard an in-progress metadata edit. A folder-card inspector is
   // safe to redraw once its ID is present in the fresh tree.
-  if (active?.selectedFolderCard && !active.selected.size) renderInspector();
+  if (hasSelectedFolderCards(active) && !active.selected.size) renderInspector();
   // The view inspector (no selection) shows folder names and descriptions.
   else if (active && !active.selected.size) renderInspector();
 }
@@ -17560,7 +17757,7 @@ async function applyLibraryChange(payload) {
         state.history = [];
         state.historyIndex = -1;
         state.selected.clear();
-        state.selectedFolderCard = null;
+        clearFolderCardSelection();
         state.items = [];
         state.total = 0;
         state.estimatedTotal = false;
@@ -17613,9 +17810,20 @@ async function applyLibraryChange(payload) {
           if (!redirect) deletedElsewhere = true;
           withActivePane(pane.id, () => (redirect && navigate(redirect, { record: false, refreshView: false, skipDiscard: true }) !== false)
             || navigate({ kind: 'root' }, { record: false, refreshView: false, skipDiscard: true }));
-        } else if (deleted.has(realFolderIdForCard(pane.selectedFolderCard))) {
-          pane.selectedFolderCard = null;
-          if (pane.id === state.activePaneId) withActivePane(pane.id, () => renderInspector());
+        } else if (hasSelectedFolderCards(pane)) {
+          let pruned = false;
+          for (const cardKey of [...(pane.selectedFolderCards || [])]) {
+            if (deleted.has(realFolderIdForCard(cardKey))) {
+              pane.selectedFolderCards.delete(cardKey);
+              pruned = true;
+            }
+          }
+          if (pruned) {
+            if (pane.folderCardAnchor && !pane.selectedFolderCards.has(pane.folderCardAnchor)) {
+              pane.folderCardAnchor = [...pane.selectedFolderCards][0] || null;
+            }
+            if (pane.id === state.activePaneId) withActivePane(pane.id, () => renderInspector());
+          }
         }
       }
       reconciliation = reconcileLibraryChangePanes();
@@ -17681,9 +17889,13 @@ function acceptFolderShortcuts(payload) {
       categoryStatsCache.clear();
       renderFolderTree();
       for (const pane of state.panes) {
-        const selectedShortcutId = shortcutIdForCard(pane.selectedFolderCard);
-        const removedSelection = selectedShortcutId && !nextIds.has(selectedShortcutId);
-        if (removedSelection) pane.selectedFolderCard = null;
+        for (const cardKey of [...(pane.selectedFolderCards || [])]) {
+          const sid = shortcutIdForCard(cardKey);
+          if (sid && !nextIds.has(sid)) pane.selectedFolderCards.delete(cardKey);
+        }
+        if (pane.folderCardAnchor && !pane.selectedFolderCards?.has(pane.folderCardAnchor)) {
+          pane.folderCardAnchor = [...(pane.selectedFolderCards || [])][0] || null;
+        }
         const { kind, id } = pane.currentView;
         const direct = ['root', 'folder'].includes(kind) && changedParents.has(kind === 'root' ? null : id);
         const searched = withActivePane(pane.id, folderSearchActive) && (kind !== 'folder'
@@ -17693,10 +17905,6 @@ function acceptFolderShortcuts(payload) {
           withActivePane(pane.id, () => {
             renderResultCount();
             renderGrid({ preserveScroll: true });
-            const selectedFolderKey = folderCardInstanceKey(pane.selectedFolderCard);
-            const movedSelection = moved.has(selectedShortcutId) && selectedFolderKey
-              && !paneQuery(pane.id, `.folder-card[data-folder-instance-key="${CSS.escape(selectedFolderKey)}"]`);
-            if (movedSelection) pane.selectedFolderCard = null;
           });
         }
       }
