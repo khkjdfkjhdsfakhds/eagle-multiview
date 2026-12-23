@@ -14,6 +14,11 @@
   const EDGE_ZONE = 56;
   const EDGE_MAX_SPEED = 16;
 
+  function ignoreNativeDrag(event, pointerType, active) {
+    return !event.touchDrag && (active || event.sourceCapabilities?.firesTouchEvents
+      || (event.type === 'dragstart' && pointerType !== 'mouse'));
+  }
+
   // Enough of DataTransfer for this app's handlers, on every browser engine.
   function createTransfer() {
     const store = new Map();
@@ -88,9 +93,10 @@
     let press = null;
     let session = null;
 
-    function hover(current) {
+    function hover(current, onlyIfChanged = false) {
       const { point, transfer } = current;
       const hit = document.elementFromPoint(point.x, point.y);
+      if (onlyIfChanged && hit === current.over) return;
       if (hit !== current.over) {
         if (current.over?.isConnected) current.over.dispatchEvent(dragEvent('dragleave', point, transfer, hit));
         hit?.dispatchEvent(dragEvent('dragenter', point, transfer, current.over));
@@ -110,14 +116,16 @@
 
     function tick(current) {
       const scroller = scrollContainer(current.over);
+      let scrolled = false;
       if (scroller) {
         const rect = scroller.getBoundingClientRect();
         const speed = edgeSpeed(current.point.y, rect.top, rect.bottom);
         const before = scroller.scrollTop;
         if (speed) scroller.scrollTop = before + speed;
-        if (scroller.scrollTop !== before) hover(current);
+        scrolled = scroller.scrollTop !== before;
       }
       onTick(current.point, current.over);
+      hover(current, !scrolled);
     }
 
     const clearArmedLook = () => press?.armed?.card.classList.remove('touch-drag-armed');
@@ -215,7 +223,7 @@
             handleCancel();
             return;
           }
-          release();
+          handleCancel();
           press = { target: event.target, id: event.touches[0].identifier, armed: null };
           press.target.addEventListener('touchmove', handleMove, { passive: false });
           press.target.addEventListener('touchend', handleEnd);
@@ -233,9 +241,10 @@
         clearArmedLook();
         if (press?.armed) press.armed.locked = true;
       },
+      cancel: handleCancel,
       get active() { return Boolean(session); }
     };
   }
 
-  return { create, edgeSpeed, createTransfer, START_DISTANCE };
+  return { create, edgeSpeed, createTransfer, ignoreNativeDrag, START_DISTANCE };
 });

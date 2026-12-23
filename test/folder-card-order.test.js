@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createdTime, effectiveSort, sortFolders } = require('../src/folder-card-order');
+const { createdTime, effectiveSort, sortFolders, sortFolderEntries } = require('../src/folder-card-order');
 
 const idAt = (time, tail = 'AAAAA') => time.toString(36).toUpperCase() + tail;
 // Tree order on purpose differs from every sort below.
@@ -13,6 +13,28 @@ const folders = [
 ];
 // Names order as the items' 名称 sort (zh-CN collation: Han first).
 const names = list => list.map(folder => folder.name);
+
+test('computed folder card sorts mix projections with real cards using the target and instance', () => {
+  const entries = [
+    { key: 'shortcut:sc_z', folder: folders[3], shortcut: {}, view: { id: folders[3].id } },
+    { key: 'folder:b', folder: folders[0] },
+    { key: 'shortcut:sc_a', folder: folders[3], shortcut: {}, view: { id: folders[3].id } },
+    { key: 'folder:a10', folder: folders[1] }
+  ];
+  const keys = list => list.map(entry => entry.key);
+  assert.deepEqual(keys(sortFolderEntries(entries, { sort: 'name' })),
+    ['shortcut:sc_a', 'shortcut:sc_z', 'folder:a10', 'folder:b']);
+  assert.deepEqual(keys(sortFolderEntries(entries, { sort: 'newest' })),
+    ['folder:b', 'folder:a10', 'shortcut:sc_a', 'shortcut:sc_z']);
+  assert.strictEqual(sortFolderEntries(entries, { sort: 'manual' }), entries);
+  const random = { sort: 'random', seed: 27 };
+  assert.deepEqual(keys(sortFolderEntries(entries, random)), keys(sortFolderEntries(entries.slice().reverse(), random)));
+  const differences = Array.from({ length: 12 }, (_, seed) => {
+    const order = keys(sortFolderEntries(entries, { ...random, seed }));
+    return order.indexOf('shortcut:sc_a') < order.indexOf('shortcut:sc_z');
+  });
+  assert.deepEqual(new Set(differences), new Set([true, false]));
+});
 
 test('creation time comes from the base-36 timestamp at the start of an Eagle id', () => {
   assert.equal(createdTime(folders[1]), 1_700_000_100_000);

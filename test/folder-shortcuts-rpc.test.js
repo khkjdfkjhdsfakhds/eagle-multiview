@@ -127,7 +127,7 @@ test('a live shortcut routes classification, import and subfolder writes to the 
 
   const handlers = new Map();
   const tasks = [];
-  const window = {};
+  const window = { EagleMVDragDrop: require('../src/drag-drop') };
   const document = { addEventListener: (type, handler) => handlers.set(type, handler) };
   const uiSource = await fs.readFile(path.join(__dirname, '../src/feature-ui.js'), 'utf8');
   vm.runInNewContext(uiSource, { window, document, setTimeout: task => tasks.push(task) });
@@ -136,7 +136,8 @@ test('a live shortcut routes classification, import and subfolder writes to the 
   let liveModel = model;
   window.createSelectedFeatureUI({
     api: { moveFolder: async payload => { const result = await web.moveFolder(payload); finishMove(result); return result; } },
-    context: () => ({ libraryPath, folders, folderDropTargetId: () => liveModel.writableFolderId(view) }),
+    context: () => ({ libraryPath, folders, folderDropTargetId: () => liveModel.writableFolderId(view),
+      shortcutSiblingDrop: () => ({ reason: '没有明确的真实锚点' }) }),
     refresh() {}, canStart: () => true, notify() {}
   }).attachFolderDrag();
   const data = new Map();
@@ -144,7 +145,8 @@ test('a live shortcut routes classification, import and subfolder writes to the 
   const sourceRow = { dataset: { folderNodeId: 'moving' } };
   const shortcutRow = { dataset: { shortcutId: record.id }, matches: selector => selector === '.folder-row',
     getBoundingClientRect: () => ({ top: 0, height: 40 }) };
-  const drag = (type, node, clientY) => handlers.get(type)({ target: { closest: () => node }, dataTransfer,
+  const drag = (type, node, clientY) => handlers.get(type)({ target: { closest: selector =>
+    selector.startsWith('[data-shortcut-id]') && !node.dataset.shortcutId ? null : node }, dataTransfer,
     clientY, preventDefault() {}, stopImmediatePropagation() {} });
   drag('dragstart', sourceRow);
   drag('drop', shortcutRow, 2);

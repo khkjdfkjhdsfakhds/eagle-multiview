@@ -139,7 +139,7 @@ let folderCoverStore;
 function getFolderCoverStore() {
   return folderCoverStore ||= new FolderCoverStore(path.join(app.getPath('userData'), 'state', 'folder-covers.json'));
 }
-let manualOrderStore;
+const manualOrderStore = new ManualOrderStore(path.join(app.getPath('userData'), 'state', 'manual-order.json'));
 let supplementalItemStore;
 let tagColorState;
 let tagColorLoading = null;
@@ -495,7 +495,6 @@ async function copyFolderTree({ sourceId, parentId = null, libraryPath, origin =
   const finalizeLocalCopies = async () => {
     const folderMap = Object.fromEntries(created);
     await getPinStore().cloneFolders(libraryPath, folderMap, Object.fromEntries(copiedItemsBySourceId));
-    manualOrderStore ||= new ManualOrderStore(path.join(app.getPath('userData'), 'state', 'manual-order.json'));
     await manualOrderStore.cloneFolders(libraryPath, folderMap, Object.fromEntries(copiedItemsBySourceId));
     await getFolderCoverStore().cloneFolders(libraryPath, folderMap, Object.fromEntries(copiedItemsBySourceId));
   };
@@ -990,7 +989,6 @@ function focusBrowserWindow(window) {
 async function alignCreatedLocalOrder(libraryPath, parent, id, siblings, kind = 'folders', viewScope = null) {
   const scope = viewScope || (parent ? `folder:${parent}` : 'root');
   const key = JSON.stringify([scope, kind]);
-  manualOrderStore ||= new ManualOrderStore(path.join(app.getPath('userData'), 'state', 'manual-order.json'));
   for (let attempt = 0; attempt < 3; attempt++) {
     await hub.ensureLibraryPath(libraryPath);
     const orders = await manualOrderStore.get(libraryPath);
@@ -2722,7 +2720,6 @@ function setupIPC() {
   // The confirmed Eagle tree now owns these sibling lists. Remove older local
   // overlays so every window displays the confirmed placement.
   const resetFolderOrderOverlays = async (libraryPath, parentIds, message) => {
-    manualOrderStore ||= new ManualOrderStore(path.join(app.getPath('userData'), 'state', 'manual-order.json'));
     for (const parentId of new Set(parentIds)) {
       const scope = parentId === null ? 'root' : `folder:${parentId}`;
       const orders = await manualOrderStore.get(libraryPath);
@@ -3217,11 +3214,12 @@ function setupIPC() {
     return getPinStore().get(libraryPath);
   });
   const folderShortcuts = createFolderShortcutRPC({
-    hub, broadcast, store: folderShortcutStore
+    hub, broadcast, store: folderShortcutStore, manualOrderStore
   });
   handleRPC('folder-shortcuts:get', folderShortcuts.get);
   handleRPC('folder-shortcuts:create', (event, payload) => folderShortcuts.create(event, payload));
   handleRPC('folder-shortcuts:remove', folderShortcuts.remove);
+  handleRPC('folder-shortcuts:move', folderShortcuts.move);
   handleRPC('folder-shortcuts:cleanup-broken', folderShortcuts.cleanupBroken);
   handleRPC('folder-shortcuts:clipboard-set', folderShortcuts.clipboardSet);
   handleRPC('folder-shortcuts:clipboard-get', folderShortcuts.clipboardGet);
@@ -3279,12 +3277,10 @@ function setupIPC() {
   });
   handleRPC('manual-order:get', async (_event, {libraryPath}) => {
     await hub.ensureLibraryPath(libraryPath);
-    manualOrderStore ||= new ManualOrderStore(path.join(app.getPath('userData'), 'state', 'manual-order.json'));
     return manualOrderStore.get(libraryPath);
   });
   handleRPC('manual-order:move', async (_event, payload) => {
     await hub.ensureLibraryPath(payload.libraryPath);
-    manualOrderStore ||= new ManualOrderStore(path.join(app.getPath('userData'), 'state', 'manual-order.json'));
     let input = null, verify = null;
     const folderId = payload.scope.startsWith('folder:') ? payload.scope.slice(7) : null;
     // Folder items reorder through eagle-order:move, which writes only the

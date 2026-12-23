@@ -24,7 +24,8 @@
       for (const node of document.querySelectorAll('[data-folder-node-drop]')) node.removeAttribute('data-folder-node-drop');
     };
     const hasPayload = event => Array.from(event.dataTransfer?.types || []).includes(TYPE);
-    const isManual = event => hasPayload(event) || Boolean(nativeSource());
+    const isManual = event => window.EagleMVDragDrop?.folderDragKind(event.dataTransfer) !== 'shortcut'
+      && (hasPayload(event) || Boolean(nativeSource()));
     const nodeFor = event => event.target.closest?.('.item-card, [data-folder-node-id]');
     function destination(event, snapshot = false) {
       const node = nodeFor(event), ctx = node && context(node, snapshot);

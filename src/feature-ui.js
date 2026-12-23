@@ -382,30 +382,50 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
     dropQueue = run;
     return run;
   }
-  const FOLDER_TYPE = 'application/x-eagle-multiview-folder-node';
+  const { FOLDER_TYPE, folderDragKind, readShortcutDrag, writeShortcutDrag } = window.EagleMVDragDrop;
   let dragAttached = false;
   let activeFolderDrag = null;
+  let activeShortcutDrag = null;
+  let shortcutHover = null;
   let highlighted = null;
   let highlightedFeedback = '';
+  let dragHint = null;
   const clearFeedback = () => {
     highlighted?.removeAttribute('data-folder-node-drop');
     highlighted?.removeAttribute('data-manual-drop');
     highlighted = null;
     highlightedFeedback = '';
+    shortcutHover = null;
+    dragHint?.remove();
+    dragHint = null;
   };
   // Writes only when the target or its look changes: a dragover fires many
   // times a second, and every attribute write forced the next read to lay
   // the page out again.
   const showFeedback = (node, attribute, value) => {
-    if (highlighted === node && highlightedFeedback === `${attribute}=${value}`) return;
+    const key = `${node.dataset.folderInstanceKey || ''}|${attribute}=${value}`;
+    if (highlighted === node && highlightedFeedback === key) return;
     clearFeedback();
-    highlighted = node; highlightedFeedback = `${attribute}=${value}`;
+    highlighted = node; highlightedFeedback = key;
     node.setAttribute(attribute, value);
   };
+  const showDragHint = reason => {
+    if (!reason) { dragHint?.remove(); dragHint = null; return; }
+    if (!dragHint) {
+      dragHint = element('div', '', { class: 'folder-drop-hint', role: 'status' });
+      document.body.append(dragHint);
+    }
+    if (dragHint.textContent !== reason) dragHint.textContent = reason;
+  };
+  function edgeAt(event, node) {
+    const vertical = node.matches('.folder-row');
+    const rect = node.getBoundingClientRect();
+    const point = vertical ? (event.clientY - rect.top) / rect.height : (event.clientX - rect.left) / rect.width;
+    return { position: point <= .25 ? 'before' : point >= .75 ? 'after' : null, orientation: vertical ? 'vertical' : 'horizontal' };
+  }
   function attachFolderDrag() {
     if (dragAttached) return;
     dragAttached = true;
-    const isFolderDrag = event => Array.from(event.dataTransfer?.types || []).includes(FOLDER_TYPE);
     const treeRowAt = (x, y) => document.elementFromPoint(x, y)?.closest?.('#folderTree .folder-row[data-folder-instance-key]') || null;
     // The row ending at most 20px above the pointer. Rows of every depth reach
     // the tree's right edge and stack without gaps, so probing that edge finds
@@ -418,8 +438,19 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
       const rect = row.getBoundingClientRect();
       return rect.height && event.clientY >= rect.bottom && event.clientY <= rect.bottom + 20 ? row : null;
     };
-    const destination = (event, ctx) => {
+    const destination = (event, ctx, kind, realSource) => {
+      const shortcutDrag = kind === 'shortcut';
       let node = event.target.closest?.('[data-folder-instance-key], [data-folder-node-id], [data-folder-node-root], [data-crumb-folder-id], [data-crumb-root]');
+      if (!node && shortcutDrag) {
+        if (event.target.closest?.('.folder-row, .item-card, button, input, select, textarea, a, dialog, .context-menu')) return null;
+        const tree = event.target.closest?.('#folderTree, .sidebar');
+        if (tree) return { node: tree, parentId: null };
+        const grid = event.target.closest?.('.grid-scroller');
+        const pane = grid?.closest('.content-pane[data-pane-id]');
+        const view = pane && ctx.paneDropView?.(pane.dataset.paneId);
+        if (!view) return null;
+        return { node: pane, parentId: view.id ?? null, destinationTrail: view.shortcutTrail };
+      }
       // The space immediately below the final visible child is its after slot.
       if (!node && event.target.closest?.('#folderTree')) node = rowEndingAbove(event);
       if (!node) {
@@ -428,15 +459,14 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
         const parentId = ctx.paneDestination?.(pane.dataset.paneId);
         return parentId === undefined ? null : { node: pane, parentId };
       }
-      if (node.dataset.shortcutId) {
+      if (node.dataset.shortcutId || shortcutDrag && node.dataset.folderInstanceKey) {
         const shortcutTarget = ctx.folderDropTargetId?.(node);
-        if (!shortcutTarget) return null;
-        if (node.matches('.folder-row')) {
-          const rect = node.getBoundingClientRect();
-          const point = (event.clientY - rect.top) / rect.height;
-          if (point <= .25 || point >= .75) return null;
+        if (!shortcutTarget) return { node, reason: ctx.folderDropReason?.(node) || '目标文件夹已失效，请重新选择' };
+        const { position, orientation } = edgeAt(event, node);
+        if (position) {
+          return { node, orientation, ...ctx.shortcutSiblingDrop(node, position, shortcutDrag ? null : realSource || {}) };
         }
-        return { node, parentId: shortcutTarget };
+        return { node, parentId: shortcutTarget, destinationTrail: ctx.folderDropTrail?.(node) };
       }
       if (node.dataset.shortcutTrail && !ctx.folderDropTargetId?.(node)) return null;
       const parentId = node.hasAttribute('data-folder-node-root') || node.hasAttribute('data-crumb-root')
@@ -455,7 +485,7 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
             baseSiblingIds: rawSiblings.map(folder => folder.id) } };
         }
       }
-      return { node, parentId };
+      return { node, parentId, destinationTrail: ctx.folderDropTrail?.(node) };
     };
     const allowed = (payload, destination, ctx, { copy = false } = {}) => {
       const target = destination.parentId;
@@ -478,8 +508,25 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
       return !withinFolder(byId, target, source.folder.id);
     };
     document.addEventListener('dragstart', event => {
+      activeFolderDrag = null;
+      activeShortcutDrag = null;
+      clearFeedback();
+      const shortcut = event.target.closest?.('[data-shortcut-id][data-folder-instance-key]');
+      if (shortcut && event.dataTransfer) {
+        event.stopImmediatePropagation();
+        const ctx = context();
+        const source = ctx.shortcutDragSource?.(shortcut);
+        if (!source || !api.moveFolderShortcut || activeDialog || moving || !canStart()) {
+          event.preventDefault();
+          if (!source) notify(ctx.folderDropReason?.(shortcut) || '快捷方式正在更新，请重新拖动');
+          return;
+        }
+        activeShortcutDrag = source;
+        writeShortcutDrag(event.dataTransfer, source);
+        return;
+      }
       const sourceNode = event.target.closest?.('[data-folder-node-id]');
-      if (!sourceNode || !event.dataTransfer) { activeFolderDrag = null; clearFeedback(); return; }
+      if (!sourceNode || !event.dataTransfer) return;
       const ctx = context();
       const { byId } = treeIndex(ctx.folders);
       const source = byId.get(sourceNode.dataset.folderNodeId);
@@ -509,38 +556,71 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
       event.stopImmediatePropagation();
     }, true);
     document.addEventListener('dragover', event => {
-      if (!isFolderDrag(event)) return;
+      const kind = folderDragKind(event.dataTransfer);
+      if (!kind) return;
       event.preventDefault(); event.stopImmediatePropagation();
       // Reads (the target and its rect) come before any write.
       const ctx = context();
-      const target = destination(event, ctx);
+      const target = destination(event, ctx, kind, event.altKey ? null : activeFolderDrag);
       if (!target) { clearFeedback(); event.dataTransfer.dropEffect = 'none'; return; }
       // Cross-window drag data can be protected until drop, so validate it
       // there; same-window drags can already exclude self and descendants.
-      const valid = !moving && !activeDialog && canStart() && (!activeFolderDrag || allowed(activeFolderDrag, target, ctx, { copy: event.altKey }));
-      if (valid && target.placement) showFeedback(target.node, 'data-manual-drop', `vertical-${target.placement.position}`);
+      const reason = target.reason || (kind === 'shortcut' ? ctx.shortcutDragReason(activeShortcutDrag, target.parentId)
+        : target.node.dataset.shortcutId && activeFolderDrag && activeFolderDrag.libraryPath !== ctx.libraryPath
+          ? '无法跨资源库移动文件夹' : '');
+      const valid = !reason && !moving && !activeDialog && (kind === 'shortcut'
+        ? Boolean(api.moveFolderShortcut && ctx.connected)
+        : canStart() && (!activeFolderDrag || allowed(activeFolderDrag, target, ctx, { copy: event.altKey })));
+      if (valid && target.placement) showFeedback(target.node, 'data-manual-drop', `${target.orientation || 'vertical'}-${target.placement.position}`);
       else showFeedback(target.node, 'data-folder-node-drop', valid ? 'allowed' : 'blocked');
-      event.dataTransfer.dropEffect = valid ? (event.altKey ? 'copy' : 'move') : 'none';
+      showDragHint(valid ? '' : reason);
+      if (kind === 'shortcut') {
+        shortcutHover = valid ? target : null;
+        event.dataTransfer.dropEffect = valid ? 'move' : 'none';
+      } else {
+        event.dataTransfer.dropEffect = valid ? (event.altKey ? 'copy' : 'move') : 'none';
+      }
     }, true);
     document.addEventListener('dragleave', event => {
-      if (!isFolderDrag(event)) return;
+      if (!folderDragKind(event.dataTransfer)) return;
       if (highlighted && !highlighted.contains(event.relatedTarget)) clearFeedback();
       event.stopImmediatePropagation();
     }, true);
     document.addEventListener('drop', event => {
-      if (!isFolderDrag(event)) return;
+      const kind = folderDragKind(event.dataTransfer);
+      if (!kind) return;
       event.preventDefault(); event.stopImmediatePropagation();
+      const hovered = shortcutHover;
       clearFeedback();
+      if (kind === 'shortcut') {
+        activeShortcutDrag = null;
+        const source = readShortcutDrag(event.dataTransfer);
+        const ctx = context();
+        const target = destination(event, ctx, kind);
+        const reason = target?.reason || (source && target ? ctx.shortcutDragReason(source, target.parentId) : '拖放位置已失效，请重新拖动');
+        if (reason) { notify(reason); return; }
+        if (!api.moveFolderShortcut || moving || activeDialog || !canStart()) return;
+        const confirmed = hovered?.node === target.node && hovered.placement?.position === target.placement?.position
+          ? hovered : target;
+        setTimeout(() => Promise.resolve().then(() => ctx.moveShortcut(source, confirmed))
+          .catch(error => notify(error.message, 4500)), 0);
+        return;
+      }
       let payload;
       try { payload = JSON.parse(event.dataTransfer.getData(FOLDER_TYPE)); } catch { activeFolderDrag = null; return; }
       activeFolderDrag = null;
-      const ctx = context(), target = destination(event, ctx);
       const validParent = value => value === null || typeof value === 'string';
-      if (!target || typeof payload?.id !== 'string' || !validParent(payload.baseParentId) ||
+      if (typeof payload?.id !== 'string' || !validParent(payload.baseParentId) ||
           (payload.ids !== undefined && !(Array.isArray(payload.ids) && payload.ids.length > 1 && payload.ids.every(id => typeof id === 'string')
             && Array.isArray(payload.baseParentIds) && payload.baseParentIds.length === payload.ids.length && payload.baseParentIds.every(validParent)
-            && api.moveFolders)) ||
-          !allowed(payload, target, ctx, { copy: event.altKey })) return;
+            && api.moveFolders))) return;
+      const ctx = context(), target = destination(event, ctx, kind, event.altKey ? {} : payload);
+      if (target?.reason) { notify(target.reason); return; }
+      if (!target || !allowed(payload, target, ctx, { copy: event.altKey })) {
+        if (target?.node.dataset.shortcutId) notify(payload.libraryPath !== ctx.libraryPath
+          ? '无法跨资源库移动文件夹' : '无法将真实文件夹拖到这个快捷方式位置');
+        return;
+      }
       // Release submits once; hover never writes. The source parents remain
       // frozen from dragstart rather than silently rebasing a concurrent move.
       const copy = event.altKey;
@@ -548,8 +628,9 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
       // After the drag has ended: the move redraws the tree under the source row.
       setTimeout(() => {
         const current = context();
-        if (ctx.libraryPath !== current.libraryPath || ((target.node.dataset.shortcutId || target.node.dataset.shortcutTrail)
-          && !current.folderDropTargetId?.(target.node))) {
+        const projected = target.node.dataset.shortcutId || target.node.dataset.shortcutTrail;
+        if (ctx.libraryPath !== current.libraryPath || (projected && (!current.folderDropTargetId?.(target.node)
+          || (!target.placement && current.folderDropTargetId(target.node) !== target.parentId)))) {
           notify('拖放位置已失效，请重新拖动');
           return;
         }
@@ -558,10 +639,10 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
       }, 0);
     }, true);
     document.addEventListener('dragend', event => {
-      if (!activeFolderDrag && !isFolderDrag(event)) return;
-      clearFeedback(); activeFolderDrag = null;
+      if (!activeFolderDrag && !activeShortcutDrag && !folderDragKind(event.dataTransfer)) return;
+      clearFeedback(); activeFolderDrag = null; activeShortcutDrag = null;
       event.stopImmediatePropagation();
     }, true);
   }
-  return { moveFolder, moveFolders, copyFolder, attachFolderDrag };
+  return { moveFolder, moveFolders, copyFolder, attachFolderDrag, clearFolderDragFeedback: clearFeedback };
 };

@@ -932,6 +932,11 @@ body.sidebar-hidden .sidebar, body.inspector-hidden .inspector { display: none; 
 /* Paint containment would clip a row's drop line or focus ring at the branch
    edge; the branch holding one is always on screen anyway. */
 .folder-tree .folder-children:has(:focus-visible, [data-manual-drop]) { content-visibility: visible; }
+.folder-tree .folder-node { container: folder-branch / inline-size; }
+@container folder-branch (max-width: 144px) {
+  .folder-tree .folder-children { margin-left: 0; padding-left: 0; border-left: 0; }
+  .folder-tree .folder-children > .folder-node::before { display: none; }
+}
 .folder-children > .folder-node::before {
   content: "";
   position: absolute;
@@ -3480,11 +3485,42 @@ html:where(.touch-ui) { -webkit-tap-highlight-color: transparent; }
   background: var(--panel);
   border-radius: 4px;
 }
-.folder-icon:has(.folder-shortcut-badge) { position: relative; }
-.folder-icon .folder-shortcut-badge { position: absolute; top: 7px; left: 6px; width: 12px; height: 12px; }
-.folder-thumbnail .folder-shortcut-badge { position: absolute; bottom: 6px; left: 6px; width: 22px; height: 22px; padding: 2px; }
+.folder-row > .folder-shortcut-badge { flex: 0 0 14px; width: 14px; height: 14px; }
+.folder-thumbnail .folder-shortcut-badge {
+  position: absolute;
+  z-index: 3;
+  bottom: 6px;
+  left: min(6px, 8%);
+  width: min(22px, 88%);
+  height: 22px;
+  padding: 2px;
+  pointer-events: none;
+}
+.folder-shortcut-label {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-height: 100%;
+  overflow: hidden;
+  line-height: 1.15;
+}
+.folder-tree .folder-row .folder-shortcut-label .folder-name { min-width: 0; }
+.folder-shortcut-status { overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 11px; }
+:where(.touch-ui) .folder-shortcut-status { font-size: 12px; }
+.folder-row[data-shortcut-id] .folder-count { flex: 0 1 auto; padding-left: 0; text-overflow: ellipsis; }
+.folder-row[data-shortcut-id]:focus-visible, .folder-card[data-shortcut-id]:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: -2px;
+}
 .folder-shortcut-unavailable :is(.folder-name, .folder-meta, .folder-shortcut-badge) { color: var(--muted); }
 .folder-shortcut-unavailable .folder-name { min-width: 0; text-overflow: ellipsis; overflow: hidden; }
+.folder-card.folder-shortcut-unavailable .folder-meta { white-space: normal; overflow-wrap: anywhere; }
+.context-menu-shortcut-entry { max-width: calc(100vw - 16px); }
+.context-menu-shortcut-entry .context-menu-label { white-space: normal; overflow-wrap: anywhere; }
+.context-menu-shortcut-entry .context-menu-row:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; }
+.context-menu-shortcut-entry .context-menu-note { white-space: normal; }
+.folder-shortcut-picker, .folder-shortcut-paste-dialog { overflow-wrap: anywhere; }
 .folder-shortcut-picker h2 { margin-bottom: 8px; }
 #folderShortcutPickerEndpoint { margin: 0 0 12px; color: var(--muted); }
 .folder-shortcut-picker-rows { margin-top: 8px; max-height: min(42dvh, 360px); overflow: auto; }
@@ -3500,11 +3536,33 @@ html:where(.touch-ui) { -webkit-tap-highlight-color: transparent; }
   text-align: left;
   overflow-wrap: anywhere;
 }
-.folder-shortcut-picker-rows button span { min-width: 0; }
+.folder-shortcut-picker-rows button :is(span, small) { min-width: 0; }
 .folder-shortcut-picker-rows button[aria-pressed="true"] { background: var(--accent); color: white; }
 .folder-shortcut-picker-rows button[aria-disabled="true"] { color: var(--muted); cursor: default; }
 :where(.touch-ui) .folder-shortcut-picker-rows button,
-:where(.touch-ui) .folder-shortcut-picker .feature-footer button { min-height: 44px; }
+:where(.touch-ui) :is(.folder-shortcut-picker, .folder-shortcut-paste-dialog) button { min-height: 44px; }
+:where(.touch-ui) .folder-shortcut-picker input:not([type=checkbox]) { height: 44px; font-size: 16px; }
+:where(.touch-ui) .breadcrumb button { min-height: 44px; }
+.breadcrumb.has-shortcut-path.is-expanded .breadcrumb-full { overflow-x: auto; scrollbar-width: none; }
+.breadcrumb.has-shortcut-path.is-expanded .breadcrumb-full button { flex: 0 0 auto !important; }
+:where(.touch-ui) .breadcrumb.has-shortcut-path .breadcrumb-ellipsis { flex-basis: 44px !important; width: 44px; }
+.folder-drop-hint {
+  position: fixed;
+  z-index: 56;
+  inset: auto 8px max(12px, env(safe-area-inset-bottom));
+  width: fit-content;
+  max-width: calc(100vw - 16px);
+  margin-inline: auto;
+  padding: 6px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 13px;
+  text-align: center;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
 /* Eagle's batch rename: the settings beside a 原名称 / 新名称 preview. */
 .batch-rename-dialog { width: min(760px, calc(100vw - 32px)); position: relative; }
 .batch-rename-layout { display: grid; grid-template-columns: minmax(0, 260px) minmax(0, 1fr); gap: 16px; min-height: 0; }
@@ -3686,7 +3744,7 @@ body.web-client .toolbar {
 .sidebar-footer input { width: 100%; height: 28px; box-sizing: border-box; padding: 0 10px 0 30px; border: 1px solid var(--line-strong); border-radius: 6px; outline: 0; background: rgba(0, 0, 0, .2) url("eagle-assets/ic-filter.svg") no-repeat 8px center; color: var(--text); font-size: 12px; }
 .sidebar-footer input::placeholder { color: var(--muted-2); }
 .sidebar-footer input:focus { border-color: var(--accent); }
-.folder-filter-node { padding-left: calc(var(--filter-depth, 0) * 20px); }
+.folder-filter-node { padding-left: min(calc(var(--filter-depth, 0) * 20px), 35%); }
 .folder-row .folder-name b { font-weight: 600; color: var(--accent-text); }
 body.web-client .sidebar-footer { background: #16181d; padding-bottom: max(10px, env(safe-area-inset-bottom)); }
 /* 触控尺寸: dialog buttons at 44px (after the dialogs' own rules). */

@@ -118,6 +118,7 @@ contextBridge.exposeInMainWorld('eagleMV', {
   getFolderShortcuts: data => ipcRenderer.invoke('folder-shortcuts:get', data),
   createFolderShortcuts: data => ipcRenderer.invoke('folder-shortcuts:create', data),
   removeFolderShortcuts: data => ipcRenderer.invoke('folder-shortcuts:remove', data),
+  moveFolderShortcut: data => ipcRenderer.invoke('folder-shortcuts:move', data),
   setFolderShortcutClipboard: data => ipcRenderer.invoke('folder-shortcuts:clipboard-set', data),
   getFolderShortcutClipboard: data => ipcRenderer.invoke('folder-shortcuts:clipboard-get', data),
   copyFolderShortcutClipboard: data => ipcRenderer.invoke('folder-shortcuts:clipboard-copy', data),

@@ -71,6 +71,29 @@ test('classifies external tree conflicts in creation order and preserves broken 
   }
 });
 
+test('a shortcut whose order anchor leaves its parent joins the trailing group in stored order', () => {
+  const records = [record('sc_one', 'a', 'c'), record('sc_two', 'a', 'd', 2)];
+  records[0].beforeFolderId = 'b';
+  assert.deepEqual(shortcuts.buildModel([...tree, { id: 'd' }], records).entries('a').map(entry => entry.key),
+    ['shortcut:sc_one', 'folder:b', 'shortcut:sc_two']);
+  const updated = [{ ...tree[0], children: [{ id: 'new' }] }, { ...tree[1], children: [tree[0].children[0]] }, tree[2], { id: 'd' }];
+  assert.deepEqual(shortcuts.buildModel(updated, records).entries('a').map(entry => entry.key),
+    ['folder:new', 'shortcut:sc_one', 'shortcut:sc_two']);
+});
+
+test('moving a nested shortcut returns the old pane to its closest usable mount ancestor', () => {
+  const folders = [{ id: 'mount' }, { id: 'targets', children: [{ id: 'outer', children: [{ id: 'leaf' }] }, { id: 'inner' }] }];
+  const outer = record('sc_outer', 'mount', 'outer');
+  const inner = record('sc_inner', 'leaf', 'inner');
+  const old = shortcuts.buildModel(folders, [outer, inner]).viewForInstanceKey('shortcut:sc_outer/folder:leaf/shortcut:sc_inner');
+  const next = shortcuts.buildModel(folders, [outer, { ...inner, parentId: null, modifiedRevision: 2 }]);
+  const fallback = next.resolveTrail(old);
+  assert.equal(fallback.valid, false);
+  assert.equal(fallback.view.id, 'leaf');
+  assert.equal(shortcuts.trailKey(fallback.view.shortcutTrail), 'shortcut:sc_outer/folder:leaf');
+  assert.equal(next.viewForInstanceKey('shortcut:sc_inner').id, 'inner');
+});
+
 test('canonical traversal terminates when given cyclic or repeated objects', () => {
   const a = { id: 'a', children: [] };
   const b = { id: 'b', children: [a] };

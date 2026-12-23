@@ -1,7 +1,7 @@
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory();
-  else root.EagleMVFolderShortcuts = factory();
-})(globalThis, function () {
+  if (typeof module === 'object' && module.exports) module.exports = factory(() => require('./manual-order-ui'));
+  else root.EagleMVFolderShortcuts = factory(() => root.EagleMVManualOrder);
+})(globalThis, function (manualOrder) {
   'use strict';
 
   const reserved = new Set(['__proto__', 'constructor', 'prototype']);
@@ -10,6 +10,7 @@
   const safeRevision = value => Number.isSafeInteger(value) && value >= 0;
   const folderInstanceKey = (id, prefix) => prefix ? `${prefix}/folder:${id}` : `folder:${id}`;
   const shortcutInstanceKey = (id, prefix) => prefix ? `${prefix}/shortcut:${id}` : `shortcut:${id}`;
+  const siblingKey = entry => entry.shortcut ? shortcutInstanceKey(entry.shortcut.id) : folderInstanceKey(entry.folder.id);
   const clipboardMarkerPrefix = 'eaglemv-folder-shortcut:v1:';
 
   function isClipboardMarker(value) {
@@ -42,6 +43,7 @@
     return Boolean(snapshot && scope.libraryPath && scope.libraryPath === snapshot.libraryPath
       && (!scope.hubInstance || scope.hubInstance === snapshot.hubInstance)
       && safeRevision(snapshot.revision) && Array.isArray(snapshot.shortcuts)
+      && (snapshot.libraryEpoch ?? 0) >= (scope.snapshot?.libraryEpoch ?? 0)
       && (!scope.snapshot || snapshot.revision >= scope.snapshot.revision));
   }
 
@@ -175,11 +177,61 @@
       return (byParent.get(parentId) || []).map(record => entry(parentId, trail, 'shortcut', record.id));
     }
 
-    function entries(parentId, trail) {
-      return [
-        ...(edges.get(parentId) || []).map(id => entry(parentId, trail, 'folder', id)),
-        ...shortcutEntries(parentId, trail)
-      ];
+    function entries(parentId, trail, order) {
+      const folders = (edges.get(parentId) || []).map(id => canonical.get(id).folder);
+      const real = order ? manualOrder().sort(folders, order) : folders;
+      if (!byParent.has(parentId)) return real.map(folder => entry(parentId, trail, 'folder', folder.id));
+      const liveAnchors = new Set(real.map(folder => folder.id));
+      const shortcutsBefore = new Map();
+      for (const shortcut of shortcutEntries(parentId, trail)) {
+        const anchor = shortcut.shortcut.beforeFolderId;
+        const key = liveAnchors.has(anchor) ? anchor : null;
+        if (!shortcutsBefore.has(key)) shortcutsBefore.set(key, []);
+        shortcutsBefore.get(key).push(shortcut);
+      }
+      return real.flatMap(folder => [...(shortcutsBefore.get(folder.id) || []), entry(parentId, trail, 'folder', folder.id)])
+        .concat(shortcutsBefore.get(null) || []);
+    }
+
+    let lastMove;
+    function moveCandidate(id, parentId) {
+      const record = byId.get(id);
+      const source = status.get(id);
+      if (!source?.ok) return { ok: false, reason: source?.reason || '快捷方式已移除' };
+      if (lastMove?.id !== id) {
+        const withoutSource = buildModel(folders, ordered.filter(value => value.id !== id));
+        lastMove = { id, evaluate: withoutSource.pickerEvaluator(record.targetFolderId, true) };
+      }
+      return lastMove.evaluate(parentId);
+    }
+
+    function planMove({ shortcutId, parentId, placement, destinationTrail }, order) {
+      const candidate = moveCandidate(shortcutId, parentId);
+      if (!candidate.ok) throw new Error(candidate.reason);
+      if (destinationTrail !== undefined && !resolveTrail({ id: parentId, shortcutTrail: destinationTrail }).valid) {
+        throw new Error('拖放路径已变化，请重新拖动');
+      }
+      const siblings = entries(parentId, null, order);
+      const from = siblings.findIndex(value => value.shortcut?.id === shortcutId);
+      const others = siblings.filter(value => value.shortcut?.id !== shortcutId);
+      let at = others.length;
+      if (placement.position !== 'append') {
+        const keys = siblings.map(siblingKey);
+        if (keys.length !== placement.siblingOrder.length || keys.some((key, index) => key !== placement.siblingOrder[index])) {
+          throw new Error('目标文件夹的兄弟顺序已变化，请重新拖动');
+        }
+        const anchorKey = `${placement.anchor.type}:${placement.anchor.id}`;
+        const anchor = others.findIndex(value => siblingKey(value) === anchorKey);
+        if (anchor < 0 || !others[anchor].view || canonical.get(others[anchor].view.id)?.locked) {
+          throw new Error('插入位置已失效，请重新拖动');
+        }
+        at = anchor + Number(placement.position === 'after');
+      }
+      return {
+        noop: from === at,
+        beforeFolderId: others.slice(at).find(value => !value.shortcut)?.folder.id ?? null,
+        beforeShortcutId: others[at]?.shortcut?.id
+      };
     }
 
     function* projectedEntries(parentId, trail, { children = entries, matches } = {}) {
@@ -260,11 +312,11 @@
     }).map(record => record.id);
 
     return { canonical, status, evaluate, pickerEvaluator, path, entries, shortcutEntries, resolveTrail, viewForInstanceKey, cleanableIds,
-      folderScope, projectedEntries, writableFolderId,
+      folderScope, projectedEntries, writableFolderId, moveCandidate, planMove,
       children: id => byParent.get(id) || [] };
   }
 
   return { safeId, safeEndpoint, safeRevision, acceptsSnapshot, validRecord, buildModel,
-    folderInstanceKey, shortcutInstanceKey, normalizeTrail, trailKey,
+    folderInstanceKey, shortcutInstanceKey, siblingKey, normalizeTrail, trailKey,
     clipboardMarkerPrefix, isClipboardMarker, markerFromPaste };
 });

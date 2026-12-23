@@ -99,6 +99,10 @@ test('the shim registers a device copy locally and reads only a complete plain-t
   assert.equal(await bridge.readFolderShortcutClipboard(), undefined);
   await bridge.pasteFolderShortcutClipboard({ libraryPath: request.libraryPath, clipboardMarker: copied, parentId: null, revision: 1 });
   assert.equal(requests[1].method, 'folder-shortcuts:create');
+  const move = { libraryPath: request.libraryPath, revision: 2, shortcutId: 'sc_example',
+    baseParentId: 'mount', parentId: null, placement: { position: 'append' } };
+  await bridge.moveFolderShortcut(move);
+  assert.deepEqual(requests[2], { method: 'folder-shortcuts:move', args: [move] });
 });
 
 test('HTTP copy runs within the menu gesture and restores the previous text selection', async () => {

@@ -1,15 +1,53 @@
 'use strict';
 
 (function exposeDragDrop(root, factory) {
-  const api = factory();
-  if (typeof module === 'object' && module.exports) module.exports = api;
+  const node = typeof module === 'object' && module.exports;
+  const api = factory(node ? require('./folder-shortcuts') : root.EagleMVFolderShortcuts);
+  if (node) module.exports = api;
   if (root) root.EagleMVDragDrop = api;
-})(typeof window !== 'undefined' ? window : globalThis, () => {
+})(typeof window !== 'undefined' ? window : globalThis, shortcuts => {
   const ITEM_TYPE = 'application/x-eagle-multiview-items';
   const SOURCE_PANE_TYPE = 'application/x-eagle-multiview-source-pane';
+  const FOLDER_TYPE = 'application/x-eagle-multiview-folder-node';
+  const SHORTCUT_TYPE = 'application/x-eagle-multiview-folder-shortcut';
 
   function hasType(dataTransfer, type) {
     return Array.from(dataTransfer?.types || []).includes(type);
+  }
+
+  function folderDragKind(dataTransfer) {
+    if (hasType(dataTransfer, SHORTCUT_TYPE)) return 'shortcut';
+    return hasType(dataTransfer, FOLDER_TYPE) ? 'folder' : null;
+  }
+
+  function writeShortcutDrag(dataTransfer, payload) {
+    dataTransfer.setData(SHORTCUT_TYPE, JSON.stringify(payload));
+    dataTransfer.effectAllowed = 'move';
+  }
+
+  function readShortcutDrag(dataTransfer) {
+    if (folderDragKind(dataTransfer) !== 'shortcut') return null;
+    try {
+      const payload = JSON.parse(dataTransfer.getData(SHORTCUT_TYPE));
+      if (shortcuts.safeId(payload?.shortcutId) && payload.shortcutId.startsWith('sc_')
+        && typeof payload.libraryPath === 'string' && payload.libraryPath
+        && shortcuts.safeRevision(payload.revision) && shortcuts.safeEndpoint(payload.baseParentId)) return payload;
+    } catch {}
+    return null;
+  }
+
+  function realFolderEdge(siblings, instanceKey, position, sourceIds, isLocked = () => false) {
+    const at = siblings.findIndex(entry => entry.key === instanceKey && entry.shortcut);
+    // A real folder can go before the run of shortcuts anchored to the next
+    // real sibling. Inside or immediately after that run it would split
+    // shortcuts from their anchor, which Eagle's order cannot represent.
+    if (position !== 'before' || at < 0 || siblings[at - 1]?.shortcut) return null;
+    const real = siblings.filter(entry => !entry.shortcut);
+    const next = siblings.slice(at + 1).find(entry => !entry.shortcut);
+    const previous = real.findLast(entry => !sourceIds.includes(entry.folder.id));
+    const anchorId = (next || previous)?.folder.id;
+    if (!anchorId || sourceIds.includes(anchorId) || isLocked(anchorId)) return null;
+    return { anchorId, position: next ? 'before' : 'after', targetSiblingIds: real.map(entry => entry.folder.id) };
   }
 
   function readItemIds(dataTransfer, fallbackIds = []) {
@@ -29,6 +67,7 @@
   // so a native file drag counts as internal while a session supplies ids.
   // Text or URL drags never borrow session ids.
   function isInternalItemDrag(dataTransfer, fallbackIds = []) {
+    if (folderDragKind(dataTransfer)) return false;
     if (hasType(dataTransfer, ITEM_TYPE)) return true;
     if (!hasType(dataTransfer, 'Files') && !hasNoTypes(dataTransfer)) return false;
     return readItemIds(dataTransfer, fallbackIds).length > 0;
@@ -47,6 +86,7 @@
   }
 
   function classifyDrop(dataTransfer, fallbackIds = [], { allowURL = true } = {}) {
+    if (folderDragKind(dataTransfer)) return 'unsupported';
     if (isInternalItemDrag(dataTransfer, fallbackIds)) return 'internal-items';
     if (hasType(dataTransfer, 'Files')) return 'external-files';
     if (allowURL && hasURLData(dataTransfer)) return 'external-files';
@@ -100,6 +140,7 @@
   // `fromSession` says whether the session's source folder/pane describe
   // this drop.
   function resolveDrop(dataTransfer, { sessionIds = [], sessionFiles = [], libraryPaths = [], paths = [], allowURL = true } = {}) {
+    if (folderDragKind(dataTransfer)) return { kind: 'unsupported', ids: [], fromSession: false };
     const session = [...new Set((sessionIds || []).filter(Boolean))];
     if (hasType(dataTransfer, ITEM_TYPE)) {
       return { kind: 'internal-items', ids: readItemIds(dataTransfer, session), fromSession: true };
@@ -134,6 +175,12 @@
   return {
     ITEM_TYPE,
     SOURCE_PANE_TYPE,
+    FOLDER_TYPE,
+    SHORTCUT_TYPE,
+    folderDragKind,
+    writeShortcutDrag,
+    readShortcutDrag,
+    realFolderEdge,
     hasType,
     readItemIds,
     isInternalItemDrag,

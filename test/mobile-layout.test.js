@@ -228,3 +228,12 @@ test('primary workspace surfaces scroll vertically only', () => {
   assert.match(styles, /\.sidebar\s*\{[^}]*overflow-x:\s*hidden;[^}]*overflow-y:\s*auto;/s);
   assert.match(styles, /\.inspector\s*\{[^}]*overflow-x:\s*hidden;[^}]*overflow-y:\s*auto;/s);
 });
+
+test('shortcut text and picker rows fit beside their badges without changing touch branch heights', () => {
+  assert.match(styles, /\.folder-shortcut-label\s*\{[^}]*min-width: 0;[^}]*max-height: 100%;[^}]*overflow: hidden;/s);
+  assert.match(styles, /\.folder-thumbnail \.folder-shortcut-badge\s*\{[^}]*width: min\(22px, 88%\);/s);
+  assert.match(styles, /\.folder-card\.folder-shortcut-unavailable \.folder-meta \{[^}]*overflow-wrap: anywhere;/);
+  assert.ok(styles.includes(':where(.touch-ui) .folder-tree { --folder-row-height: 46px; }'));
+  assert.ok(styles.includes('.breadcrumb.has-shortcut-path.is-expanded .breadcrumb-full { overflow-x: auto;'));
+  assert.ok(styles.includes(':is(.folder-shortcut-picker, .folder-shortcut-paste-dialog) button { min-height: 44px; }'));
+});

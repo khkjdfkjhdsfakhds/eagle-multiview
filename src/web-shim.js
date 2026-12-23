@@ -761,6 +761,7 @@
     getFolderShortcuts: data => invoke('folder-shortcuts:get', [data]),
     createFolderShortcuts: data => invoke('folder-shortcuts:create', [data]),
     removeFolderShortcuts: data => invoke('folder-shortcuts:remove', [data]),
+    moveFolderShortcut: data => invoke('folder-shortcuts:move', [data]),
     setFolderShortcutClipboard: data => invoke('folder-shortcuts:clipboard-set', [data]),
     getFolderShortcutClipboard: data => invoke('folder-shortcuts:clipboard-get', [data]),
     copyFolderShortcutClipboard: data => copyFolderShortcutClipboard(data),

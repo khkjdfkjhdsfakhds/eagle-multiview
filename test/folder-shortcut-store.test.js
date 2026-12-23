@@ -77,6 +77,22 @@ test('conditional removal ignores unrelated revisions and conflicts atomically o
   assert.deepEqual(undo.shortcuts, ordinary.shortcuts);
 });
 
+test('an aborted shortcut move can be retried without invalidating undo until the move commits', async t => {
+  const { file, store, libraryPath } = await fixture(t);
+  const created = await store.create({ libraryPath, revision: 0, parentId: 'mount', targetFolderIds: ['target'] });
+  const [record] = created.affected;
+  const request = { libraryPath, revision: 1, shortcutId: record.id, baseParentId: 'mount', parentId: null,
+    placement: { position: 'append' } };
+  const place = async () => ({ beforeFolderId: null });
+  await assert.rejects(store.move(request, place, async () => { throw new Error('placement changed'); }), /placement changed/);
+  assert.deepEqual(await new FolderShortcutStore(file).get(libraryPath), { revision: 1, shortcuts: [record] });
+  const result = await store.move(request, place);
+  assert.deepEqual(result.affected, [{ ...record, parentId: null, modifiedRevision: 2 }]);
+  const undo = await store.remove({ libraryPath, expectedRecords: [{ id: record.id, modifiedRevision: 1 }] });
+  assert.equal(undo.conflict, true);
+  assert.deepEqual(undo.shortcuts, result.shortcuts);
+});
+
 test('aborted cleanup keeps the confirmed records and queued calls see the correct revision', async t => {
   const { file, store, libraryPath } = await fixture(t);
   const created = await store.create({ libraryPath, revision: 0, parentId: null, targetFolderIds: ['a', 'b'] });

@@ -60,5 +60,25 @@
     return [...list].sort((a, b) => sign * compareKey(order.sort, a, b));
   }
 
-  return { createdTime, effectiveSort, sortFolders };
+  function sortFolderEntries(entries, { sort, sortDir, seed, eagleOrder = null } = {}) {
+    const order = effectiveSort({ sort, sortDir, eagleOrder });
+    if (!order) return entries;
+    const sign = order.dir === 'desc' ? -1 : 1;
+    const mixed = entries.some(entry => entry.shortcut);
+    const usable = entry => !entry.shortcut || Boolean(entry.view);
+    const identity = entry => entry.key.startsWith('folder:') ? entry.folder.id : entry.key;
+    return [...entries].sort((a, b) => {
+      // Unavailable entries stay visible at the end even if their old
+      // target can no longer supply the requested sort property.
+      const difference = Number(usable(b)) - Number(usable(a));
+      if (difference || !usable(a)) return difference || ascending(a.key, b.key);
+      if (order.sort === 'random') {
+        return paneState.compareBySort('random', 'auto', { id: identity(a) }, { id: identity(b) }, { seed })
+          || (mixed ? ascending(a.key, b.key) : 0);
+      }
+      return sign * compareKey(order.sort, a.folder, b.folder) || (mixed ? ascending(a.key, b.key) : 0);
+    });
+  }
+
+  return { createdTime, effectiveSort, sortFolders, sortFolderEntries };
 });

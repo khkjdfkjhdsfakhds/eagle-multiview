@@ -83,7 +83,8 @@ test('the view chokepoint restores memory and sort changes persist through one h
   assert.ok(applyFn.includes("state.sort = remembered?.sort || 'default';"));
   const commitStart = renderer.indexOf('function commitSortChange()');
   const commitFn = renderer.slice(commitStart, renderer.indexOf('\n}', commitStart));
-  assert.ok(commitFn.includes('sortMemory.remember(state.library?.path, descriptorKey(state.currentView), state.sort, state.sortDir, Date.now(), state.library?.folders)'));
+  assert.ok(commitFn.includes('sortMemory.remember(state.library?.path, sortViewKey(state.currentView), state.sort, state.sortDir, Date.now(), state.library?.folders)'));
+  assert.ok(renderer.includes('function sortViewKey(view) {\n  return view.kind === \'folder\' && !viewFolderSelection(view) ? manualScope(view) : descriptorKey(view);'));
   // The sort select, the direction toggle, the toggle's reshuffle branch
   // when the sort is 随机, and the list header — every path that changes the order.
   assert.equal((renderer.match(/commitSortChange\(\);/g) || []).length, 4,
