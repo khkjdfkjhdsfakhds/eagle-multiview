@@ -103,3 +103,164 @@ test('pruneFolderCardSelection drops disappeared cards while preserving survivin
   assert.equal(pruned.anchor, 'folder:a');
   assert.equal(pruned.changed, true);
 });
+
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { buildModel, folderInstanceKey } = require('../src/folder-shortcuts');
+const rendererSource = fs.readFileSync(path.join(__dirname, '../src/renderer.js'), 'utf8');
+
+function extractRendererFn(name) {
+  const match = rendererSource.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}\\n`, 'm'));
+  assert.ok(match, `expected renderer function ${name}`);
+  return match[0];
+}
+
+test('pickerEvaluator validates multiple source folders together against every candidate parent', () => {
+  const folders = [
+    { id: 'rootA', name: 'Root A', children: [{ id: 'childA1', name: 'Child A1', children: [] }] },
+    { id: 'rootB', name: 'Root B', children: [] },
+    { id: 'dest', name: 'Dest', children: [{ id: 'destChild', name: 'Dest Child', children: [] }] },
+    { id: 'dupDest', name: 'Dup Dest', children: [] },
+    { id: 'locked', name: 'Locked', password: 'pw', children: [] }
+  ];
+  const shortcuts = [
+    { id: 'sc_1', targetFolderId: 'childA1', parentId: 'dupDest', beforeFolderId: null, createdRevision: 1, modifiedRevision: 1 }
+  ];
+  const model = buildModel(folders, shortcuts);
+  const evaluate = model.pickerEvaluator(['childA1', 'rootB'], true);
+
+  assert.equal(Boolean(evaluate('dest').ok), true, 'common valid destination passes');
+  assert.equal(Boolean(evaluate('rootA').ok), false, 'direct parent of one source rejects');
+  assert.equal(Boolean(evaluate(null).ok), false, 'root rejected when one source already lives at root');
+  assert.equal(Boolean(evaluate('rootB').ok), false, 'self of any source rejects');
+  assert.equal(Boolean(evaluate('dupDest').ok), false, 'duplicate shortcut target at destination rejects');
+  assert.equal(Boolean(evaluate('locked').ok), false, 'locked destination rejects');
+});
+
+test('multi-folder menu, removal, copy, and rename classify real, shortcut, and mixed selections safely', async () => {
+  const folders = [
+    { id: 'a', name: 'A', iconColor: 'red', children: [] },
+    { id: 'b', name: 'B', iconColor: 'red', children: [] },
+    { id: 'missingParent', name: 'P', children: [] }
+  ];
+  const shortcuts = [
+    { id: 'sc_a', targetFolderId: 'a', parentId: 'missingParent', beforeFolderId: null, createdRevision: 1, modifiedRevision: 1 },
+    { id: 'sc_b', targetFolderId: 'b', parentId: 'missingParent', beforeFolderId: null, createdRevision: 2, modifiedRevision: 2 },
+    { id: 'sc_broken', targetFolderId: 'gone', parentId: null, beforeFolderId: null, createdRevision: 3, modifiedRevision: 3 }
+  ];
+  const model = buildModel(folders, shortcuts);
+  const calls = [];
+  const state = {
+    connected: true,
+    activePaneId: 'pane-1',
+    library: { path: '/lib', folders },
+    currentView: { kind: 'root' },
+    selected: new Set(),
+    selectedFolderCards: new Set(['a', 'b']),
+    get selectedFolderCard() { return this.selectedFolderCards.size === 1 ? [...this.selectedFolderCards][0] : null; },
+    set selectedFolderCard(v) { this.selectedFolderCards.clear(); if (v) this.selectedFolderCards.add(v); }
+  };
+  const context = vm.createContext({
+    state,
+    document: { activeElement: null },
+    window: {
+      eagleMV: {
+        getFolderShortcuts: () => {},
+        copyFolderShortcutClipboard: () => {},
+        moveFolder: () => {},
+        removeFolder: () => {},
+        updateFolderProperties: () => {}
+      }
+    },
+    activePane: () => state,
+    folderInstanceKey,
+    folderShortcutModel: () => model,
+    shortcutRecord: id => shortcuts.find(s => s.id === id) || null,
+    isFolderCardLocked: () => false,
+    findFolder: (tree, id) => tree.find(f => f.id === id) || null,
+    classifyFolderSelection,
+    folderMenuColors: ['red', 'blue'],
+    eagleColorLabels: { red: '红', blue: '蓝' },
+    eagleNamedFolderColors: { red: '#e00', blue: '#00e' },
+    escapeHTML: s => String(s),
+    uiIcon: () => '',
+    keyboardPlatform: { shortcutText: s => s },
+    removeFolderShortcuts: ids => { calls.push(['remove-shortcuts', ids]); return true; },
+    removeFoldersById: (ids, opts) => { calls.push(['remove-folders', ids, opts]); return true; },
+    removeFolderById: (id, opts) => { calls.push(['remove-folder', id, opts]); return true; },
+    openFolderBatchRename: ids => { calls.push(['batch-rename', ids]); return true; },
+    renameFolderById: id => { calls.push(['rename', id]); return true; },
+    renameItem: () => {},
+    openItemBatchRename: () => {},
+    renameInTagManager: () => {},
+    viewFolderSelection: () => state.currentView.selectedFolderIds || null,
+    selectedSidebarShortcutSources: () => state.currentView.selectedFolderInstances || [],
+    copyFolderShortcutSources: keys => calls.push(['copy-shortcuts', keys]),
+    toast: msg => calls.push(['toast', msg])
+  });
+
+  for (const name of [
+    'folderCardInstanceKey', 'normalizeFolderCardSelection', 'shortcutIdForCard', 'realFolderIdForCard',
+    'selectionHasShortcuts', 'selectedFolderCardKeys', 'contextMenuRow', 'multipleFoldersMenuMarkup',
+    'multiFolderSelectionMenuMarkup', 'shortcutForRemoval', 'requestFolderRemovalShortcut',
+    'copySelectedFolderShortcut', 'renameSelection'
+  ]) {
+    vm.runInContext(extractRendererFn(name), context);
+  }
+
+  // Pure real grid multi-select menu includes create-shortcut, copy, move, batch rename, colors, delete (selectNext: false)
+  const realHtml = context.multiFolderSelectionMenuMarkup(['folder:a', 'folder:b'], { selectNext: false });
+  assert.match(realHtml, /创建快捷方式到/);
+  assert.match(realHtml, /重命名 2 个项目/);
+  assert.match(realHtml, /"selectNext":false/);
+
+  // Pure shortcut multi-select (including broken) offers batch removal without Eagle deletion
+  const brokenHtml = context.multiFolderSelectionMenuMarkup(['shortcut:sc_a', 'shortcut:sc_broken']);
+  assert.match(brokenHtml, /移除 2 个快捷方式/);
+  assert.doesNotMatch(brokenHtml, /复制文件夹快捷方式/);
+
+  // Mixed menu blocks rename/delete/move
+  const mixedHtml = context.multiFolderSelectionMenuMarkup(['folder:a', 'shortcut:sc_a']);
+  assert.match(mixedHtml, /请分别选择真实文件夹或快捷方式/);
+  assert.doesNotMatch(mixedHtml, /remove-folder-nodes/);
+
+  // Actions on pure real grid multi-select
+  assert.equal(context.requestFolderRemovalShortcut(), true);
+  await context.renameSelection();
+  context.document.activeElement = { matches: () => true, closest: () => null };
+  context.copySelectedFolderShortcut();
+
+  // Duplicate real targets across canonical and projected trail collapse cleanly to single rename
+  const dupRealHtml = context.multiFolderSelectionMenuMarkup(['folder:a', 'shortcut:sc_b/folder:a']);
+  assert.match(dupRealHtml, /"action":"rename-folder"|"rename-folder"/);
+  assert.doesNotMatch(dupRealHtml, /重命名 1 个项目/);
+  state.selectedFolderCards = new Set(['folder:a', 'shortcut:sc_b/folder:a']);
+  await context.renameSelection();
+
+  // Actions on pure shortcut grid multi-select
+  state.selectedFolderCards = new Set(['shortcut:sc_a', 'shortcut:sc_b']);
+  assert.equal(context.requestFolderRemovalShortcut(), true);
+  assert.equal(await context.renameSelection(), false);
+
+  // Actions on mixed grid selection refuse deletion and rename safely
+  state.selectedFolderCards = new Set(['folder:a', 'shortcut:sc_a']);
+  assert.equal(context.requestFolderRemovalShortcut(), true);
+  assert.equal(await context.renameSelection(), false);
+
+  // Sidebar multi-select Cmd+R batch rename
+  state.selectedFolderCards.clear();
+  state.currentView = { kind: 'folder', id: 'a', selectedFolderIds: ['a', 'b'] };
+  await context.renameSelection();
+
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    ['remove-folders', ['a', 'b'], { paneId: 'pane-1', selectNext: false }],
+    ['batch-rename', ['a', 'b']],
+    ['copy-shortcuts', ['folder:a', 'folder:b']],
+    ['rename', 'a'],
+    ['remove-shortcuts', ['sc_a', 'sc_b']],
+    ['toast', '选中内容包含快捷方式。请分别选择文件夹，或单独移除快捷方式。'],
+    ['batch-rename', ['a', 'b']]
+  ]);
+});
+

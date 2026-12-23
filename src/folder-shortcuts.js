@@ -147,6 +147,18 @@
 
     function pickerEvaluator(fixedId, fromSource) {
       if (fromSource) {
+        if (Array.isArray(fixedId)) {
+          const sourceIds = [...new Set(fixedId)].filter(Boolean);
+          const descendantSets = sourceIds.map(id => reachable([id], childrenOf));
+          return parentId => {
+            if (!sourceIds.length) return { kind: 'broken-target', reason: '原文件夹已失效' };
+            for (let index = 0; index < sourceIds.length; index += 1) {
+              const result = evaluate(sourceIds[index], parentId, (_targetId, parent) => descendantSets[index].has(parent));
+              if (!result.ok) return result;
+            }
+            return { ok: true, kind: 'active' };
+          };
+        }
         const descendants = reachable([fixedId], childrenOf);
         return parentId => evaluate(fixedId, parentId, (_targetId, parent) => descendants.has(parent));
       }
