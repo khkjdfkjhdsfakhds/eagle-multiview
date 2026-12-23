@@ -515,6 +515,12 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
       if (shortcut && event.dataTransfer) {
         event.stopImmediatePropagation();
         const ctx = context();
+        const blocked = ctx.shortcutDragBlockReason?.(shortcut);
+        if (blocked) {
+          event.preventDefault();
+          notify(blocked);
+          return;
+        }
         const source = ctx.shortcutDragSource?.(shortcut);
         if (!source || !api.moveFolderShortcut || activeDialog || moving || !canStart()) {
           event.preventDefault();
@@ -522,6 +528,7 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
           return;
         }
         activeShortcutDrag = source;
+        ctx.onFolderDragCount?.(source.shortcutIds?.length || 1);
         writeShortcutDrag(event.dataTransfer, source);
         return;
       }
@@ -532,23 +539,37 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
       const source = byId.get(sourceNode.dataset.folderNodeId);
       if (!source || source.locked || !ctx.libraryPath || activeDialog || moving || !canStart()) { event.preventDefault(); return; }
       activeFolderDrag = { id: source.folder.id, libraryPath: ctx.libraryPath, baseParentId: source.parent };
-      // A tree row that is one of the selected folders drags them all, minus
-      // any inside another selected one (it travels with that one), as Eagle.
-      const selection = (ctx.folderSelection || []).filter(id => byId.has(id));
-      if (ctx.mixedFolderSelection && selection.includes(source.folder.id) && sourceNode.matches('.folder-row')) {
+      // A tree row or grid card that is one of the selected folders drags them all,
+      // minus any inside another selected one (it travels with that one), as Eagle.
+      const fromTreeRow = Boolean(sourceNode.matches?.('.folder-row'));
+      const fromGridCard = Boolean(sourceNode.matches?.('.folder-card'));
+      const mixedSelection = fromTreeRow
+        ? ctx.mixedFolderSelection
+        : fromGridCard
+          ? ctx.gridMixedFolderSelection?.(sourceNode)
+          : false;
+      const rawSelection = fromTreeRow
+        ? ctx.folderSelection
+        : fromGridCard
+          ? ctx.gridFolderSelection?.(sourceNode)
+          : null;
+      const selection = (rawSelection || []).filter(id => byId.has(id));
+      if (mixedSelection && selection.includes(source.folder.id) && (fromTreeRow || fromGridCard)) {
         activeFolderDrag = null;
         event.preventDefault();
         notify('请分别选择真实文件夹或快捷方式');
         return;
       }
-      if (api.moveFolders && selection.length > 1 && selection.includes(source.folder.id) && sourceNode.matches('.folder-node > .folder-row')) {
+      if (api.moveFolders && selection.length > 1 && selection.includes(source.folder.id)
+        && (sourceNode.matches?.('.folder-node > .folder-row') || fromGridCard)) {
         const picked = new Set(selection);
         const outer = selection.filter(id => { for (let parent = byId.get(id).parent; parent; parent = byId.get(parent)?.parent) if (picked.has(parent)) return false; return true; });
         if (outer.length > 1) {
-          const ids = sidebarOrder(ctx, outer);
+          const ids = fromTreeRow ? sidebarOrder(ctx, outer) : outer;
           Object.assign(activeFolderDrag, { ids, baseParentIds: ids.map(id => byId.get(id).parent) });
         }
       }
+      ctx.onFolderDragCount?.(activeFolderDrag.ids?.length || 1);
       event.dataTransfer.setData(FOLDER_TYPE, JSON.stringify(activeFolderDrag));
       event.dataTransfer.effectAllowed = 'copyMove';
       // Only logical-folder drags are captured. Existing item/native-file
@@ -565,7 +586,7 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
       if (!target) { clearFeedback(); event.dataTransfer.dropEffect = 'none'; return; }
       // Cross-window drag data can be protected until drop, so validate it
       // there; same-window drags can already exclude self and descendants.
-      const reason = target.reason || (kind === 'shortcut' ? ctx.shortcutDragReason(activeShortcutDrag, target.parentId)
+      const reason = target.reason || (kind === 'shortcut' ? ctx.shortcutDragReason(activeShortcutDrag, target.parentId, target.placement)
         : target.node.dataset.shortcutId && activeFolderDrag && activeFolderDrag.libraryPath !== ctx.libraryPath
           ? '无法跨资源库移动文件夹' : '');
       const valid = !reason && !moving && !activeDialog && (kind === 'shortcut'
@@ -597,7 +618,7 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
         const source = readShortcutDrag(event.dataTransfer);
         const ctx = context();
         const target = destination(event, ctx, kind);
-        const reason = target?.reason || (source && target ? ctx.shortcutDragReason(source, target.parentId) : '拖放位置已失效，请重新拖动');
+        const reason = target?.reason || (source && target ? ctx.shortcutDragReason(source, target.parentId, target.placement) : '拖放位置已失效，请重新拖动');
         if (reason) { notify(reason); return; }
         if (!api.moveFolderShortcut || moving || activeDialog || !canStart()) return;
         const confirmed = hovered?.node === target.node && hovered.placement?.position === target.placement?.position
@@ -644,5 +665,6 @@ window.createSelectedFeatureUI = function ({ api, context, refresh, notify, canS
       event.stopImmediatePropagation();
     }, true);
   }
-  return { moveFolder, moveFolders, copyFolder, attachFolderDrag, clearFolderDragFeedback: clearFeedback };
+  return { moveFolder, moveFolders, copyFolder, attachFolderDrag, clearFolderDragFeedback: clearFeedback,
+    setExternalFolderDrag: payload => { activeFolderDrag = payload || null; } };
 };

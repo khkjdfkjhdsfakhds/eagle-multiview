@@ -16,7 +16,7 @@
   }
   function compare(order, a, b) { return (rank(order,a) - rank(order,b)) || 0; }
   function sort(items, order) { return [...items].sort((a,b) => compare(order,a.id,b.id)); }
-  function attach({context, begin, submit, notify, finish = () => {}, forward = () => {}, nativeStart = null, nativeSource = () => null}) {
+  function attach({context, begin, submit, notify, finish = () => {}, forward = () => {}, nativeStart = null, nativeSource = () => null, onFolderDragStart = () => {}}) {
     let drag = null, feedback = null, busy = false;
     const clear = () => { feedback?.removeAttribute('data-manual-drop'); feedback = null; };
     const consume = event => {
@@ -53,8 +53,13 @@
       if (native) {consume(event);nativeStart(drag);return;}
       if (ctx.kind === 'folders') finish();
       event.dataTransfer.setData(TYPE, JSON.stringify(drag));
-      if (ctx.kind === 'folders') event.dataTransfer.setData(FOLDER_TYPE, JSON.stringify({id:ids[0],libraryPath:ctx.libraryPath,baseParentId:ctx.parentId}));
-      else event.dataTransfer.setData(ITEM_TYPE, JSON.stringify(ids));
+      if (ctx.kind === 'folders') {
+        const folderPayload = ids.length > 1
+          ? { id: ids[0], ids, libraryPath: ctx.libraryPath, baseParentId: ctx.parentId, baseParentIds: ids.map(() => ctx.parentId) }
+          : { id: ids[0], libraryPath: ctx.libraryPath, baseParentId: ctx.parentId };
+        event.dataTransfer.setData(FOLDER_TYPE, JSON.stringify(folderPayload));
+        onFolderDragStart(folderPayload);
+      } else event.dataTransfer.setData(ITEM_TYPE, JSON.stringify(ids));
       event.dataTransfer.effectAllowed = 'copyMove';
       event.stopImmediatePropagation();
     }, true);
@@ -93,10 +98,11 @@
       busy=true;
       // Release the OS drag session before invoking an async main-process RPC.
       finish();
+      onFolderDragStart(null);
       setTimeout(() => Promise.resolve().then(() => submit(source,ctx,target.position)).catch(error=>notify(error.message,6000)).finally(()=>{busy=false;}),0);
     }, true);
     document.addEventListener('dragleave', event => {if(isManual(event) && feedback && !feedback.contains(event.relatedTarget))clear();}, true);
-    document.addEventListener('dragend', () => {clear();drag=null;finish();}, true);
+    document.addEventListener('dragend', () => {clear();drag=null;finish();onFolderDragStart(null);}, true);
   }
   return {TYPE,key,compare,sort,attach};
 });

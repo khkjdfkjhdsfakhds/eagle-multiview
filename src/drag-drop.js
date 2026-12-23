@@ -29,9 +29,15 @@
     if (folderDragKind(dataTransfer) !== 'shortcut') return null;
     try {
       const payload = JSON.parse(dataTransfer.getData(SHORTCUT_TYPE));
-      if (shortcuts.safeId(payload?.shortcutId) && payload.shortcutId.startsWith('sc_')
-        && typeof payload.libraryPath === 'string' && payload.libraryPath
-        && shortcuts.safeRevision(payload.revision) && shortcuts.safeEndpoint(payload.baseParentId)) return payload;
+      const validShortcutId = id => shortcuts.safeId(id) && id.startsWith('sc_');
+      if (!validShortcutId(payload?.shortcutId)
+        || typeof payload.libraryPath !== 'string' || !payload.libraryPath
+        || !shortcuts.safeRevision(payload.revision) || !shortcuts.safeEndpoint(payload.baseParentId)) return null;
+      if (payload.shortcutIds !== undefined && !(Array.isArray(payload.shortcutIds) && payload.shortcutIds.length >= 1
+        && payload.shortcutIds.every(validShortcutId)
+        && Array.isArray(payload.baseParentIds) && payload.baseParentIds.length === payload.shortcutIds.length
+        && payload.baseParentIds.every(shortcuts.safeEndpoint))) return null;
+      return payload;
     } catch {}
     return null;
   }

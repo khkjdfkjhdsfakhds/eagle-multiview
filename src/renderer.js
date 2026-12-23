@@ -374,6 +374,7 @@ const state = {
   suppressPasteUntil: 0,
   dragDepth: 0,
   draggingItemIds: null,
+  draggingFolderCount: 0,
   dragSourcePaneId: null,
   internalDrag: null,
   viewMemory: new Map(),
@@ -733,7 +734,7 @@ const TOUCH_DRAG_DRAWER_SETTLE_MS = 350;
 let touchDragEdgeSince = 0;
 let touchDragDrawerOpenedAt = 0;
 const touchDrag = window.EagleMVTouchDrag.create({
-  count: () => state.draggingItemIds?.length || 1,
+  count: () => state.draggingItemIds?.length || state.draggingFolderCount || 1,
   onStart: () => {
     touchDragEdgeSince = 0;
     touchDragDrawerOpenedAt = 0;
@@ -1942,7 +1943,28 @@ function attachManualDrag() {
     },
     begin: (node,ctx) => {
       if (!activatePane(ctx.paneId) || !confirmDiscardChanges()) return [];
-      if (ctx.kind === 'folders') return state.connected ? [ctx.id] : [];
+      if (ctx.kind === 'folders') {
+        if (!state.connected) return [];
+        if (node.matches('.folder-card')) {
+          const key = node.dataset.folderInstanceKey;
+          if (!isFolderCardSelected(key)) return selectFolderCard(key) ? [ctx.id] : [];
+          const cardKeys = selectedFolderCardKeys();
+          if (cardKeys.length > 1) {
+            const { kind, realIds } = classifyFolderSelection(cardKeys, {
+              shortcutIdOf: shortcutIdForCard,
+              realFolderIdOf: realFolderIdForCard
+            });
+            if (kind !== 'real') { toast('请分别选择真实文件夹或快捷方式'); return []; }
+            if (realIds.some(id => isFolderCardLocked(folderInstanceKey(id)))) {
+              toast('该文件夹已加密，MultiView 无法解锁（Eagle API 限制）', 3600);
+              return [];
+            }
+            const ordered = ctx.knownIds.filter(id => realIds.includes(id));
+            return ordered.length ? ordered : [ctx.id];
+          }
+        }
+        return [ctx.id];
+      }
       if (!state.selected.has(ctx.id) && !selectItem(ctx.id)) return [];
       const ids=ctx.knownIds.filter(id=>state.selected.has(id));
       ctx.mixedPinned=ids.some(id=>itemIsPinned(itemById(id))!==ctx.pinned);
@@ -1970,6 +1992,10 @@ function attachManualDrag() {
       if (!result.ok) throw new Error('本地排序未保存，请重试');
       toast(result.syncedToEagle ? '顺序已同步到 Eagle' : '此视图的顺序仅保存在 MultiView');
     },notify:toast,finish:clearDragUI,
+    onFolderDragStart: payload => {
+      state.draggingFolderCount = payload?.ids?.length || (payload ? 1 : 0);
+      selectedFeatureUI().setExternalFolderDrag?.(payload);
+    },
     nativeSource: () => state.internalDrag?.active ? state.internalDrag.orderContext : null,
     nativeStart: hasCapability('nativeDrag') ? source => {
       state.internalDrag.orderContext=source;
@@ -3426,7 +3452,7 @@ function isFolderCardSelected(instanceKey, pane = activePane()) {
 }
 
 function visibleFolderCardKeys(paneId = state.activePaneId) {
-  return withActivePane(paneId, () => visibleFolderCards().map(entry => normalizeFolderCardSelection(entry.key)).filter(Boolean));
+  return withActivePane(paneId, () => visibleFolderCards().map(entry => normalizeFolderCardSelection(entry.key || entry.folder?.id)).filter(Boolean));
 }
 
 function isFolderCardLocked(key) {
@@ -4546,7 +4572,7 @@ function renderGrid({ preserveScroll = true } = {}) {
   const items = state.sort === 'manual' && !virtualGridEnabled ? orderedItems.slice(0, activePane()?.manualRenderLimit || SORT_FETCH_CAP) : orderedItems;
   const folders = visibleFolderCards();
   if (hasSelectedFolderCards()) {
-    const visibleKeys = subfoldersCollapsed ? new Set() : new Set(folders.map(entry => normalizeFolderCardSelection(entry.key)).filter(Boolean));
+    const visibleKeys = subfoldersCollapsed ? new Set() : new Set(folders.map(entry => normalizeFolderCardSelection(entry.key || entry.folder?.id)).filter(Boolean));
     const pruned = pruneFolderCardSelection(state.selectedFolderCards, state.folderCardAnchor, visibleKeys);
     if (pruned.changed) {
       state.selectedFolderCards = pruned.selected;
@@ -5834,29 +5860,99 @@ function folderDropTargetId(element) {
   return resolved?.id === view.id ? model.writableFolderId(view) : null;
 }
 
+function shortcutDragGroupKeys(node) {
+  const key = node?.dataset?.folderInstanceKey;
+  if (!key) return [];
+  const groupKeys = node.matches('.folder-card')
+    ? selectedFolderCardKeys(paneById(node.closest('.content-pane')?.dataset.paneId || state.activePaneId))
+    : node.matches('.folder-row')
+      ? selectedSidebarShortcutSources()
+      : [];
+  return groupKeys.length > 1 && groupKeys.includes(key) ? groupKeys : [key];
+}
+
+function folderShortcutDragBlockReason(node) {
+  const keys = shortcutDragGroupKeys(node);
+  if (keys.length <= 1) return '';
+  const { kind } = classifyFolderSelection(keys, {
+    shortcutIdOf: shortcutIdForCard,
+    realFolderIdOf: realFolderIdForCard
+  });
+  if (kind !== 'shortcut') return '请分别选择真实文件夹或快捷方式';
+  const model = folderShortcutModel();
+  if (keys.some(key => !model.status.get(shortcutIdForCard(key))?.ok)) return '所选快捷方式包含失效项，请取消选择后再拖动';
+  return '';
+}
+
 function folderShortcutDragSource(node) {
   const scope = state.folderShortcuts;
   const shortcutId = node.dataset.shortcutId;
   const record = shortcutRecord(shortcutId);
   if (!scope.snapshot || scope.error || !record || !folderDropTargetId(node)) return null;
-  return { shortcutId, libraryPath: scope.libraryPath, revision: scope.snapshot.revision,
-    hubInstance: scope.snapshot.hubInstance, libraryEpoch: scope.snapshot.libraryEpoch,
-    baseParentId: record.parentId, sourceTrail: descriptorFromTarget(node).shortcutTrail };
+  const selectedKeys = shortcutDragGroupKeys(node);
+  if (selectedKeys.length <= 1) {
+    return { shortcutId, libraryPath: scope.libraryPath, revision: scope.snapshot.revision,
+      hubInstance: scope.snapshot.hubInstance, libraryEpoch: scope.snapshot.libraryEpoch,
+      baseParentId: record.parentId, sourceTrail: descriptorFromTarget(node).shortcutTrail };
+  }
+  const model = folderShortcutModel();
+  const shortcutIds = [];
+  const seenIds = new Set();
+  const baseParentIds = [];
+  const sourceTrails = [];
+  for (const key of selectedKeys) {
+    const sid = shortcutIdForCard(key);
+    if (!sid || seenIds.has(sid)) continue;
+    const rec = shortcutRecord(sid);
+    if (!rec || !model.status.get(sid)?.ok) return null;
+    const view = model.viewForInstanceKey(key);
+    if (!view?.shortcutTrail) return null;
+    seenIds.add(sid);
+    shortcutIds.push(sid);
+    baseParentIds.push(rec.parentId);
+    sourceTrails.push(view.shortcutTrail);
+  }
+  if (shortcutIds.length <= 1) {
+    return { shortcutId, libraryPath: scope.libraryPath, revision: scope.snapshot.revision,
+      hubInstance: scope.snapshot.hubInstance, libraryEpoch: scope.snapshot.libraryEpoch,
+      baseParentId: record.parentId, sourceTrail: descriptorFromTarget(node).shortcutTrail };
+  }
+  return {
+    shortcutId: shortcutIds[0],
+    shortcutIds,
+    libraryPath: scope.libraryPath,
+    revision: scope.snapshot.revision,
+    hubInstance: scope.snapshot.hubInstance,
+    libraryEpoch: scope.snapshot.libraryEpoch,
+    baseParentId: baseParentIds[0],
+    baseParentIds,
+    sourceTrail: sourceTrails[0],
+    sourceTrails
+  };
 }
 
-function folderShortcutDragReason(source, parentId) {
+function folderShortcutDragReason(source, parentId, placement = null) {
   const scope = state.folderShortcuts;
   if (!state.connected || !scope.snapshot || scope.error || pendingFolderMoves.length) return '文件夹正在更新，请稍后重新拖动';
   if (!source) return '';
   if (source.libraryPath !== scope.libraryPath) return '无法跨资源库移动快捷方式';
-  const record = shortcutRecord(source.shortcutId);
   const model = folderShortcutModel();
   if (scope.snapshot.revision !== source.revision || scope.snapshot.hubInstance !== source.hubInstance
-    || scope.snapshot.libraryEpoch !== source.libraryEpoch
-    || record?.parentId !== source.baseParentId || (source.sourceTrail && !model.resolveTrail({
-      id: record?.targetFolderId, shortcutTrail: source.sourceTrail
+    || scope.snapshot.libraryEpoch !== source.libraryEpoch) return '快捷方式位置已更新，请重新拖动';
+  const ids = source.shortcutIds?.length ? source.shortcutIds : [source.shortcutId];
+  const baseParents = source.baseParentIds?.length ? source.baseParentIds : [source.baseParentId];
+  const trails = source.sourceTrails?.length ? source.sourceTrails : (source.sourceTrail ? [source.sourceTrail] : []);
+  for (let index = 0; index < ids.length; index += 1) {
+    const record = shortcutRecord(ids[index]);
+    const trail = trails[index];
+    if (record?.parentId !== baseParents[index] || (trail && !model.resolveTrail({
+      id: record?.targetFolderId, shortcutTrail: trail
     }).valid)) return '快捷方式位置已更新，请重新拖动';
-  return model.moveCandidate(source.shortcutId, parentId).reason || '';
+  }
+  if (placement?.anchor?.type === 'shortcut' && ids.includes(placement.anchor.id)) {
+    return '无法以正在移动的快捷方式作为位置参照';
+  }
+  return (ids.length > 1 ? model.moveCandidates(ids, parentId) : model.moveCandidate(ids[0], parentId)).reason || '';
 }
 
 function shortcutSiblingDrop(node, position, realSource) {
@@ -5898,10 +5994,13 @@ function shortcutSiblingDrop(node, position, realSource) {
 
 async function moveFolderShortcut(source, target) {
   const scope = state.folderShortcuts;
-  const reason = folderShortcutDragReason(source, target.parentId);
+  const reason = folderShortcutDragReason(source, target.parentId, target.placement);
   if (reason) throw new Error(reason);
-  const leaving = source.baseParentId !== target.parentId && state.panes.some(pane =>
-    pane.currentView.shortcutTrail?.some(segment => segment.type === 'shortcut' && segment.id === source.shortcutId));
+  const ids = source.shortcutIds?.length ? source.shortcutIds : [source.shortcutId];
+  const baseParents = source.baseParentIds?.length ? source.baseParentIds : [source.baseParentId];
+  const movedIds = new Set(ids.filter((_id, index) => baseParents[index] !== target.parentId));
+  const leaving = movedIds.size > 0 && state.panes.some(pane =>
+    pane.currentView.shortcutTrail?.some(segment => segment.type === 'shortcut' && movedIds.has(segment.id)));
   const result = await window.eagleMV.moveFolderShortcut({ ...source, parentId: target.parentId,
     placement: target.placement || { position: 'append' }, destinationTrail: target.destinationTrail });
   if (!folderShortcutScopeCurrent(scope)) return;
@@ -5909,7 +6008,7 @@ async function moveFolderShortcut(source, target) {
   if (result.conflict) throw new Error('快捷方式已在其他窗口更新，请重新拖动');
   if (!result.ok) throw new Error('快捷方式移动未保存，请重试');
   if (!result.affected.length) toast('快捷方式已在目标位置', 2400, { preserveUndo: true });
-  else if (!leaving) toast('已移动快捷方式', 2400, { preserveUndo: true });
+  else if (!leaving) toast(ids.length > 1 ? `已移动 ${ids.length} 个快捷方式` : '已移动快捷方式', 2400, { preserveUndo: true });
 }
 
 let folderTreeDropBound = false;
@@ -13148,11 +13247,40 @@ function selectedFeatureUI() {
       // The sidebar's selected folders: Eagle drags them all when one is dragged.
       folderSelection: viewFolderSelection() || (state.currentView.kind === 'folder' ? [state.currentView.id] : []),
       mixedFolderSelection: selectionHasShortcuts(state.currentView.selectedFolderInstances),
+      gridFolderSelection: sourceNode => {
+        const paneId = sourceNode?.closest('.content-pane')?.dataset.paneId || state.activePaneId;
+        const pane = paneById(paneId);
+        const key = sourceNode?.dataset?.folderInstanceKey;
+        if (!pane || !key) return [];
+        if (!isFolderCardSelected(key, pane)) {
+          if (state.activePaneId === paneId && !selectFolderCard(key)) return [];
+          return sourceNode.dataset.folderId ? [sourceNode.dataset.folderId] : [];
+        }
+        const selectedSet = new Set(selectedFolderCardKeys(pane));
+        const orderedKeys = visibleFolderCardKeys(paneId).map(folderCardInstanceKey).filter(k => selectedSet.has(k));
+        return classifyFolderSelection(orderedKeys.length ? orderedKeys : [...selectedSet], {
+          shortcutIdOf: shortcutIdForCard,
+          realFolderIdOf: realFolderIdForCard
+        }).realIds;
+      },
+      gridMixedFolderSelection: sourceNode => {
+        const paneId = sourceNode?.closest('.content-pane')?.dataset.paneId || state.activePaneId;
+        const pane = paneById(paneId);
+        const key = sourceNode?.dataset?.folderInstanceKey;
+        if (!pane || !key || !isFolderCardSelected(key, pane)) return false;
+        const keys = selectedFolderCardKeys(pane);
+        return keys.length > 1 && classifyFolderSelection(keys, {
+          shortcutIdOf: shortcutIdForCard,
+          realFolderIdOf: realFolderIdForCard
+        }).kind === 'mixed';
+      },
       folderDropTargetId,
       folderDropReason: node => folderShortcutModel().status.get(node.dataset.shortcutId)?.reason,
       folderDropTrail: node => node.dataset.shortcutTrail ? descriptorFromTarget(node).shortcutTrail : undefined,
+      shortcutDragBlockReason: folderShortcutDragBlockReason,
       shortcutDragSource: folderShortcutDragSource,
       shortcutDragReason: folderShortcutDragReason,
+      onFolderDragCount: count => { state.draggingFolderCount = count || 0; },
       shortcutSiblingDrop,
       moveShortcut: moveFolderShortcut,
       paneDropView: paneId => {
@@ -14153,6 +14281,7 @@ function resetDragState() {
   pageDragActive = false;
   state.dragDepth = 0;
   state.draggingItemIds = null;
+  state.draggingFolderCount = 0;
   state.dragSourcePaneId = null;
   state.internalDrag = null;
   for (const pane of state.panes || []) {

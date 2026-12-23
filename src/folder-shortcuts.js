@@ -217,6 +217,97 @@
       return lastMove.evaluate(parentId);
     }
 
+    let lastMoveGroup;
+    function moveCandidates(ids, parentId) {
+      const list = Array.isArray(ids) ? ids : [ids];
+      const unique = [];
+      const seen = new Set();
+      for (const id of list) {
+        if (safeId(id) && id.startsWith('sc_') && !seen.has(id)) {
+          seen.add(id);
+          unique.push(id);
+        }
+      }
+      const cacheKey = unique.join(',');
+      if (lastMoveGroup?.key !== cacheKey) {
+        let bad = null;
+        const targetIds = new Set();
+        const targets = [];
+        for (const id of unique) {
+          const record = byId.get(id);
+          const source = status.get(id);
+          if (!record || !source?.ok) {
+            bad = { ok: false, reason: source?.reason || '快捷方式已移除' };
+            break;
+          }
+          if (targetIds.has(record.targetFolderId)) {
+            bad = { ok: false, reason: '所选快捷方式指向同一原文件夹，不能放到同一位置' };
+            break;
+          }
+          targetIds.add(record.targetFolderId);
+          targets.push(record.targetFolderId);
+        }
+        if (!bad && !targets.length) bad = { ok: false, reason: '快捷方式已移除' };
+        const evaluateFn = bad
+          ? (() => bad)
+          : buildModel(folders, ordered.filter(value => !seen.has(value.id))).pickerEvaluator(targets, true);
+        lastMoveGroup = { key: cacheKey, evaluate: evaluateFn };
+      }
+      return lastMoveGroup.evaluate(parentId);
+    }
+
+    function planMoveMany({ shortcutIds, parentId, placement, destinationTrail }, order) {
+      const unique = [];
+      const seen = new Set();
+      for (const id of shortcutIds || []) {
+        if (!safeId(id) || !id.startsWith('sc_') || seen.has(id)) throw new Error('快捷方式移动参数无效');
+        seen.add(id);
+        unique.push(id);
+      }
+      if (!unique.length) throw new Error('快捷方式移动参数无效');
+      const candidate = moveCandidates(unique, parentId);
+      if (!candidate.ok) throw new Error(candidate.reason);
+      if (destinationTrail !== undefined) {
+        if (destinationTrail.some(seg => seg?.type === 'shortcut' && seen.has(seg.id))) {
+          throw new Error('会形成循环');
+        }
+        if (!resolveTrail({ id: parentId, shortcutTrail: destinationTrail }).valid) {
+          throw new Error('拖放路径已变化，请重新拖动');
+        }
+      }
+      const siblings = entries(parentId, null, order);
+      const others = siblings.filter(value => !value.shortcut || !seen.has(value.shortcut.id));
+      let at = others.length;
+      if (placement.position !== 'append') {
+        const keys = siblings.map(siblingKey);
+        if (keys.length !== placement.siblingOrder.length || keys.some((key, index) => key !== placement.siblingOrder[index])) {
+          throw new Error('目标文件夹的兄弟顺序已变化，请重新拖动');
+        }
+        if (placement.anchor?.type === 'shortcut' && seen.has(placement.anchor.id)) {
+          throw new Error('无法以正在移动的快捷方式作为位置参照');
+        }
+        const anchorKey = `${placement.anchor.type}:${placement.anchor.id}`;
+        const anchor = others.findIndex(value => siblingKey(value) === anchorKey);
+        if (anchor < 0 || !others[anchor].view || canonical.get(others[anchor].view.id)?.locked) {
+          throw new Error('插入位置已失效，请重新拖动');
+        }
+        at = anchor + Number(placement.position === 'after');
+      }
+      let noop = unique.every(id => byId.get(id)?.parentId === parentId);
+      if (noop) {
+        const beforeKeys = siblings.map(siblingKey);
+        const movedKeys = unique.map(id => shortcutInstanceKey(id));
+        const afterKeys = others.map(siblingKey);
+        afterKeys.splice(at, 0, ...movedKeys);
+        noop = beforeKeys.length === afterKeys.length && beforeKeys.every((k, i) => k === afterKeys[i]);
+      }
+      return {
+        noop,
+        beforeFolderId: others.slice(at).find(value => !value.shortcut)?.folder.id ?? null,
+        beforeShortcutId: others[at]?.shortcut?.id
+      };
+    }
+
     function planMove({ shortcutId, parentId, placement, destinationTrail }, order) {
       const candidate = moveCandidate(shortcutId, parentId);
       if (!candidate.ok) throw new Error(candidate.reason);
@@ -324,7 +415,7 @@
     }).map(record => record.id);
 
     return { canonical, status, evaluate, pickerEvaluator, path, entries, shortcutEntries, resolveTrail, viewForInstanceKey, cleanableIds,
-      folderScope, projectedEntries, writableFolderId, moveCandidate, planMove,
+      folderScope, projectedEntries, writableFolderId, moveCandidate, moveCandidates, planMove, planMoveMany,
       children: id => byParent.get(id) || [] };
   }
 
